@@ -223,3 +223,5 @@ __marimo__/
 # .env와 .streamlit/secrets.toml은 위 템플릿에 이미 있음
 private/
 chroma_db/
+# 개인 Claude Code 지시 (팀 규칙은 AGENTS.md)
+CLAUDE.local.md

@@ -10,6 +10,7 @@
 ## 변경 이력
 | 날짜 | 내용 | PR |
 |---|---|---|
+| 2026-10-22 | 약관 3개·메타데이터 CSV 3개를 data/raw/에 올리고, 약관 추출·청킹(data/chunk_policy.py)으로 chunks.jsonl 502개와 체외충격파·도수 견본 10개(sample_chunks.jsonl)를 만듦 | (PR 번호) |
 | 2026-10-22 | AGENTS.md를 약속 v0.3에 맞춤(팀 정답·입력 정리 규칙·자주 쓰는 명령·자료 범위) | [#4](https://github.com/JJW000719/LG-CNS-KG-Project-2/pull/4) |
 | 2026-10-22 | 데이터 형식 약속 v0.3(세대 1~5, 입력 정리, 규칙표 54줄, 팀 파일 기준 쪽·판매 기간)과 팀 정답 30문항 v0(eval/gold/)을 올리고, .gitignore에 eval/gold/local/을 더함. 코드 이름 변경 [호환 깨짐] 2건 | [#3](https://github.com/JJW000719/LG-CNS-KG-Project-2/pull/3) |
 | 2026-10-22 | 팀 에이전트 공용 안내(AGENTS.md·CLAUDE.md)를 더하고, .gitignore에 CLAUDE.local.md를 더함 | [#2](https://github.com/JJW000719/LG-CNS-KG-Project-2/pull/2) |

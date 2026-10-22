@@ -1,0 +1,860 @@
+<!doctype html><html><head><meta charset=utf8><meta name=viewport content="width=device-width,initial-scale=1,viewport-fit=cover"><style>:root{color-scheme:light;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}html{scroll-padding-top:env(safe-area-inset-top,0px)}body{margin:0;padding:0;font:14px -apple-system,BlinkMacSystemFont,sans-serif;background:#fff;color:#000}img{max-width:100%}[hidden]:not([hidden=until-found i]){display:none!important}</style></head><body>
+<title>실손Check 워크플로</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Gowun+Batang:wght@700&family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans+KR:wght@400;500;600&display=swap">
+<style>
+/* Layout: 한 줄 기획 문서(최대 1080px) — 머리말 → 질문 흐름 스윔레인(SVG) → 역할 카드 2×2 → 날짜 표 → 데이터 표 → 약속 → 결정 표.
+   색: 역할 4색(데이터 청록 · 검색 남색 · 규칙 황토 · 평가 자홍)이 페이지 전체의 '담당' 표시. 중립색은 남색 쪽으로 살짝 기운 회색. */
+:root {
+  --bg: #f2f4f6;
+  --surface: #ffffff;
+  --ink: #17202a;
+  --muted: #586473;
+  --line: #d4dae2;
+  --lane: #edf0f3;
+  --band: #e9edf1;
+  --code-bg: #eef1f5;
+  --arrow: #5f6b7a;
+  --data: #0b7a75;   --data-tint: #e2f2f1;
+  --search: #3d55c4; --search-tint: #e8ecfa;
+  --rules: #a65a0a;  --rules-tint: #faefe1;
+  --eval: #b0306a;   --eval-tint: #f8e6ee;
+  --font-display: "Gowun Batang", "Nanum Myeongjo", "AppleMyungjo", serif;
+  --font-body: "IBM Plex Sans KR", "Noto Sans KR", "Apple SD Gothic Neo", "Malgun Gothic", system-ui, sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #10151b; --surface: #171e27; --ink: #e4e9f0; --muted: #9aa6b5; --line: #2a3441;
+    --lane: #131a22; --band: #1b232e; --code-bg: #1e2732; --arrow: #8e9aa9;
+    --data: #4cc4bc;   --data-tint: #10302e;
+    --search: #98aaff; --search-tint: #1c2547;
+    --rules: #eea24e;  --rules-tint: #36260f;
+    --eval: #f08ab9;   --eval-tint: #3a1a2a;
+    color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #10151b; --surface: #171e27; --ink: #e4e9f0; --muted: #9aa6b5; --line: #2a3441;
+  --lane: #131a22; --band: #1b232e; --code-bg: #1e2732; --arrow: #8e9aa9;
+  --data: #4cc4bc;   --data-tint: #10302e;
+  --search: #98aaff; --search-tint: #1c2547;
+  --rules: #eea24e;  --rules-tint: #36260f;
+  --eval: #f08ab9;   --eval-tint: #3a1a2a;
+  color-scheme: dark;
+}
+
+body {
+  background: var(--bg);
+  color: var(--ink);
+  font-family: var(--font-body);
+  font-size: 15px;
+  line-height: 1.65;
+  word-break: keep-all;
+  overflow-wrap: anywhere;
+}
+.wrap {
+  max-width: 1080px;
+  margin: 0 auto;
+  padding-left: max(16px, env(safe-area-inset-left, 0px));
+  padding-right: max(16px, env(safe-area-inset-right, 0px));
+  padding-block: 40px 72px;
+  display: flex;
+  flex-direction: column;
+  gap: 56px;
+}
+section { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
+h1, h2 { font-family: var(--font-display); font-weight: 700; text-wrap: balance; margin: 0; letter-spacing: -0.01em; }
+h1 { font-size: clamp(28px, 4.2vw, 40px); line-height: 1.25; }
+h2 { font-size: clamp(22px, 2.6vw, 26px); line-height: 1.3; }
+h3 { font-size: 15px; font-weight: 600; margin: 0; }
+p { margin: 0; }
+a { color: var(--search); }
+a:focus-visible { outline: 2px solid var(--search); outline-offset: 2px; border-radius: 4px; }
+code { font-family: var(--font-mono); font-size: 0.9em; background: var(--code-bg); padding: 1px 5px; border-radius: 4px; }
+b { font-weight: 600; }
+.sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+
+/* 머리말 */
+.top { display: flex; flex-direction: column; gap: 12px; }
+.eyebrow { font-size: 13px; color: var(--muted); font-weight: 500; letter-spacing: 0.02em; }
+.lead { font-size: 16.5px; max-width: 46em; }
+.basis { font-size: 13px; color: var(--muted); }
+.toc { display: flex; flex-wrap: wrap; gap: 6px 8px; margin-top: 6px; }
+.toc a { font-size: 13px; color: var(--ink); text-decoration: none; padding: 4px 11px; border: 1px solid var(--line); border-radius: 999px; background: var(--surface); }
+.toc a:hover { border-color: var(--muted); }
+
+.glance { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
+.glance > div { padding: 16px 20px 18px 0; display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.glance > div + div { padding-left: 20px; border-left: 1px solid var(--line); }
+.glance p { font-size: 14px; color: var(--muted); }
+
+.sec-head { display: flex; flex-direction: column; gap: 6px; }
+.sec-head p { color: var(--muted); font-size: 14.5px; max-width: 52em; }
+.sec-head q { color: var(--ink); }
+
+/* 역할 칩 */
+.chip { display: inline-flex; align-items: center; padding: 2px 10px; border-radius: 999px; font-size: 12.5px; font-weight: 600; line-height: 1.6; white-space: nowrap; border: 1px solid transparent; }
+.chip.data { background: var(--data-tint); color: var(--data); }
+.chip.search { background: var(--search-tint); color: var(--search); }
+.chip.rules { background: var(--rules-tint); color: var(--rules); }
+.chip.eval { background: var(--eval-tint); color: var(--eval); }
+.chip.all { background: var(--band); color: var(--ink); }
+.chip.o { background: transparent; }
+.chip.o.data { border-color: var(--data); }
+.chip.o.search { border-color: var(--search); }
+.chip.o.rules { border-color: var(--rules); }
+.chip.o.eval { border-color: var(--eval); }
+.chip.o.all { border-color: var(--muted); }
+.chips { display: flex; flex-wrap: wrap; gap: 4px; }
+.to { font-weight: 600; white-space: nowrap; }
+.to.data { color: var(--data); } .to.search { color: var(--search); } .to.rules { color: var(--rules); } .to.eval { color: var(--eval); } .to.all { color: var(--ink); }
+
+/* 범례 */
+.legend { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 6px 16px; font-size: 13px; color: var(--muted); }
+.legend li { display: inline-flex; align-items: center; gap: 7px; }
+.sw { width: 14px; height: 14px; border-radius: 4px; border: 1.5px solid; display: inline-block; }
+.sw.data { background: var(--data-tint); border-color: var(--data); }
+.sw.search { background: var(--search-tint); border-color: var(--search); }
+.sw.rules { background: var(--rules-tint); border-color: var(--rules); }
+.sw.eval { background: var(--eval-tint); border-color: var(--eval); }
+.sw.store { background: var(--surface); border-color: var(--muted); border-style: dashed; }
+.ln-dash { width: 22px; height: 0; border-top: 1.5px dashed var(--arrow); display: inline-block; }
+
+/* 흐름 그림 */
+.flow { margin: 0; background: var(--surface); border: 1px solid var(--line); border-radius: 14px; padding: 14px 14px 16px; display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+.flow figcaption { font-size: 13.5px; color: var(--muted); padding: 0 4px; max-width: 60em; }
+.hint { display: none; font-size: 12.5px; color: var(--muted); padding: 0 4px; }
+.scroll { overflow-x: auto; -webkit-overflow-scrolling: touch; }
+.scroll svg { display: block; width: 100%; min-width: 880px; height: auto; }
+.flow svg { font-family: var(--font-body); color: var(--arrow); }
+.flow .lane { fill: var(--surface); }
+.flow .lane.alt { fill: var(--lane); }
+.flow .lh { font-size: 13.5px; font-weight: 600; }
+.flow .lh.eval { fill: var(--eval); }
+.flow .lh.data { fill: var(--data); }
+.flow .lh.search { fill: var(--search); }
+.flow .lh.rules { fill: var(--rules); }
+.flow .lf { font-size: 11px; font-family: var(--font-mono); fill: var(--muted); }
+.flow .bx { stroke-width: 1.5; }
+.flow .bx.eval { fill: var(--eval-tint); stroke: var(--eval); }
+.flow .bx.data { fill: var(--data-tint); stroke: var(--data); }
+.flow .bx.search { fill: var(--search-tint); stroke: var(--search); }
+.flow .bx.rules { fill: var(--rules-tint); stroke: var(--rules); }
+.flow .bx.store { fill: var(--surface); stroke-dasharray: 5 4; }
+.flow .t1 { font-size: 13px; font-weight: 600; fill: var(--ink); }
+.flow .t2 { font-size: 11.5px; fill: var(--ink); }
+.flow .t3 { font-size: 11px; fill: var(--muted); font-family: var(--font-mono); }
+.flow .edge { fill: none; stroke: currentColor; stroke-width: 1.4; }
+.flow .edge.dash { stroke-dasharray: 4 3; }
+.flow .dot { fill: currentColor; }
+.flow .el { font-size: 11px; fill: var(--muted); }
+.flow .mono { font-family: var(--font-mono); }
+.flow .band { fill: var(--band); }
+.flow .bt { font-size: 12.5px; font-weight: 600; fill: var(--ink); }
+
+/* 예시 답변 */
+.answer { background: var(--surface); border: 1px solid var(--line); border-radius: 14px; padding: 18px 20px; display: flex; flex-direction: column; gap: 14px; }
+.answer-title { font-size: 13px; font-weight: 600; color: var(--muted); }
+.layer { display: grid; grid-template-columns: 150px minmax(0, 1fr); gap: 16px; padding-top: 14px; border-top: 1px solid var(--line); }
+.layer .ln { font-size: 13px; font-weight: 600; color: var(--muted); }
+.layer .body { display: flex; flex-direction: column; gap: 4px; font-size: 14.5px; }
+.amt { font-family: var(--font-display); font-size: 28px; line-height: 1.2; font-variant-numeric: tabular-nums; }
+
+/* 역할 카드 */
+.roles { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+.role { background: var(--surface); border: 1px solid var(--line); border-radius: 14px; padding: 18px 20px 16px; display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+.role header { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; }
+.role .path { font-family: var(--font-mono); font-size: 12px; color: var(--muted); }
+.role .jobs { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 6px; font-size: 14px; }
+.role dl { margin: 0; display: flex; flex-direction: column; gap: 7px; font-size: 13.5px; }
+.role dl > div { display: grid; grid-template-columns: 74px minmax(0, 1fr); gap: 10px; }
+.role dt { color: var(--muted); font-weight: 600; font-size: 12.5px; padding-top: 1px; }
+.role dd { margin: 0; }
+.owner { margin-top: auto; padding-top: 12px; border-top: 1px dashed var(--line); font-size: 13px; color: var(--muted); display: flex; align-items: center; gap: 10px; }
+.owner .blank { flex: 1; max-width: 200px; border-bottom: 1px solid var(--muted); height: 1.1em; }
+.note { font-size: 14px; color: var(--muted); }
+
+/* 표 공통 */
+.tbl-wrap { min-width: 0; }
+.tbl { width: 100%; border-collapse: separate; border-spacing: 0; background: var(--surface); border: 1px solid var(--line); border-radius: 12px; overflow: hidden; font-size: 13.5px; }
+.tbl th, .tbl td { text-align: left; vertical-align: top; padding: 11px 12px; border-top: 1px solid var(--line); }
+.tbl thead th { border-top: 0; background: var(--band); font-weight: 600; font-size: 12.5px; color: var(--muted); }
+.tbl tbody th { font-weight: 600; }
+.tbl th .sub { display: block; font-weight: 500; color: var(--muted); font-size: 12.5px; }
+.tbl ul { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 5px; }
+
+/* 일정 표 */
+.prep { background: var(--surface); border: 1px dashed var(--line); border-radius: 12px; padding: 12px 16px; font-size: 14px; }
+.prep b { margin-right: 6px; }
+.sched { table-layout: fixed; font-size: 12.5px; }
+.sched col.rh { width: 104px; }
+.sched td { line-height: 1.5; }
+.sched .ms { background: var(--lane); }
+.sched thead .ms { background: var(--band); }
+.badge { display: block; margin-top: 2px; font-size: 11.5px; font-weight: 600; color: var(--ink); }
+.sched td.empty { color: var(--muted); }
+
+/* 데이터 */
+.status { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; list-style: none; margin: 0; padding: 0; }
+.status li { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; display: flex; flex-direction: column; gap: 2px; font-size: 13.5px; min-width: 0; }
+.status li span { color: var(--muted); font-size: 12.5px; }
+.mini-h { font-size: 14px; font-weight: 600; }
+.pair { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); gap: 16px; align-items: start; }
+.codefig { margin: 0; background: var(--code-bg); border-radius: 12px; padding: 14px 16px; display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.codefig figcaption { font-size: 12.5px; color: var(--muted); font-weight: 600; }
+.codefig pre { margin: 0; overflow-x: auto; font-family: var(--font-mono); font-size: 12px; line-height: 1.6; }
+.codefig pre code { background: none; padding: 0; font-size: inherit; }
+.codefig .cm { color: var(--muted); }
+.princ { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.principles { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 7px; font-size: 14px; }
+
+/* 약속 */
+.rules-list { margin: 0; padding: 0; list-style: none; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px 24px; }
+.rules-list li { display: flex; flex-direction: column; gap: 3px; font-size: 14px; padding-top: 12px; border-top: 1px solid var(--line); min-width: 0; }
+.rules-list li p { color: var(--muted); }
+
+/* 결정 표 */
+.dec td.rec { font-weight: 500; }
+.dec td.why { color: var(--muted); }
+
+footer.src { display: flex; flex-direction: column; gap: 10px; font-size: 13px; color: var(--muted); border-top: 1px solid var(--line); padding-top: 20px; }
+footer.src ul { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 3px; }
+
+@media (max-width: 860px) {
+  .pair { grid-template-columns: 1fr; }
+  .status { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 760px) {
+  .wrap { gap: 44px; padding-block: 28px 56px; }
+  .glance { grid-template-columns: 1fr; }
+  .glance > div { padding: 14px 0; }
+  .glance > div + div { padding-left: 0; border-left: 0; border-top: 1px solid var(--line); }
+  .hint { display: block; }
+  .roles { grid-template-columns: 1fr; }
+  .layer { grid-template-columns: 1fr; gap: 4px; }
+  .rules-list { grid-template-columns: 1fr; }
+  .status { grid-template-columns: 1fr; }
+  .tbl.stack thead { display: none; }
+  .tbl.stack, .tbl.stack tbody, .tbl.stack tr, .tbl.stack th, .tbl.stack td { display: block; width: 100%; box-sizing: border-box; }
+  .tbl.stack tr { border-top: 1px solid var(--line); padding: 10px 0 8px; }
+  .tbl.stack tbody tr:first-child { border-top: 0; }
+  .tbl.stack th, .tbl.stack td { border-top: 0; padding: 4px 14px; }
+  .tbl.stack td[data-label]::before { content: attr(data-label); display: block; font-size: 11.5px; font-weight: 600; color: var(--muted); }
+  .sched col.rh { width: auto; }
+  .tbl.stack.sched td { display: grid; grid-template-columns: 76px minmax(0, 1fr); gap: 8px; }
+  .tbl.stack.sched td[data-label]::before { display: inline; font-size: 12px; }
+  .tbl.stack.sched td.empty { display: none; }
+  .sched .ms { background: none; }
+}
+</style>
+
+<div class="wrap">
+
+  <header class="top">
+    <p class="eyebrow">미니프로젝트 2 · 제안안 · 2026년 10월 22일 기준 · 데이터 형식 약속 v0.2</p>
+    <h1>실손Check 워크플로와 역할 분담</h1>
+    <p class="lead">질문 하나가 시스템을 지나가는 길, 역할 사이에 넘겨주는 데이터, 10월 29일 발표까지의 일정을 한 장에 모았어요. 역할 배정과 맨 아래 ‘팀이 정할 것’은 팀이 결정해요.</p>
+    <p class="basis">기준 자료: 팀 사전기획서 v4 · v4 검토 메모 · GitHub 협업 가이드 · 데이터 형식 약속 v0.2(<code>CONTRACT.md</code>·<code>schemas.py</code>) · 금융위원회·보건복지부 원문 대조</p>
+    <nav class="toc" aria-label="이 페이지의 구성">
+      <a href="#flow">질문 흐름</a>
+      <a href="#roles">역할 4개</a>
+      <a href="#schedule">일정</a>
+      <a href="#data">넘겨주는 데이터</a>
+      <a href="#promises">함께 지킬 약속</a>
+      <a href="#decide">팀이 정할 것</a>
+    </nav>
+  </header>
+
+  <div class="glance" aria-label="한눈에 보기">
+    <div>
+      <h3>폴더 4개, 약속 문서 1개</h3>
+      <p>네 역할이 폴더를 하나씩 맡아요. 서로 넘겨주는 데이터의 모양은 <code>CONTRACT.md</code>와 <code>schemas.py</code> 한 곳에서 정해요.</p>
+    </div>
+    <div>
+      <h3>견본 먼저</h3>
+      <p>완성본을 기다리지 않게, 만드는 사람이 첫날 작은 견본을 먼저 넘겨요. 조문 조각 10개, 정답 5문항, 계산 결과 5개예요.</p>
+    </div>
+    <div>
+      <h3>10/23에 범위 확정</h3>
+      <p>중간 점검에서 대표 5문항이 처음부터 끝까지 통과하는지 보고, 무엇을 줄일지 정해요.</p>
+    </div>
+  </div>
+
+  <section id="flow">
+    <div class="sec-head">
+      <h2>질문 하나가 지나가는 길</h2>
+      <p>예시 질문(사전기획서 v4 9.1의 세 번째 예시): <q>2026년 3월에 가입한 4세대 실손인데, 9월에 체외충격파 1회 12만 원을 냈고 올해 3번째예요. 얼마 받나요?</q></p>
+    </div>
+    <ul class="legend" aria-label="그림 읽는 법">
+      <li><span class="sw eval"></span>평가·화면</li>
+      <li><span class="sw data"></span>데이터·증권</li>
+      <li><span class="sw search"></span>검색·답변</li>
+      <li><span class="sw rules"></span>규칙·계산</li>
+      <li><span class="sw store"></span>점선 상자: 미리 만들어 두는 것</li>
+      <li><span class="ln-dash"></span>점선 화살표: 되돌아가는 흐름</li>
+    </ul>
+    <figure class="flow">
+      <p class="hint">그림이 넓어요. 옆으로 밀어서 보세요.</p>
+      <div class="scroll">
+        <svg viewBox="0 0 1000 512" role="img" aria-label="질문 처리 흐름. 입력 화면(평가·화면)에서 받은 증권은 데이터·증권 역할이 읽고 판을 골라요. 질문·진료 정보와 판은 검색·답변 역할의 검색과 규칙·계산 역할의 계산으로 가요. 검색은 미리 만든 조문 조각을, 계산은 미리 만든 규칙표를 써요. 두 결과가 3층 답변이 되어 결과 화면에 나와요. 평가 단계에서는 정답 30문항을 같은 흐름에 넣고 채점해 실험 기록표에 남겨요.">
+          <defs>
+            <marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+              <path d="M0,0 L10,5 L0,10 z" fill="currentColor"/>
+            </marker>
+          </defs>
+
+          <rect class="lane" x="20" y="8" width="240" height="364"/>
+          <rect class="lane alt" x="260" y="8" width="240" height="364"/>
+          <rect class="lane" x="500" y="8" width="240" height="364"/>
+          <rect class="lane alt" x="740" y="8" width="240" height="364"/>
+
+          <text class="lh eval" x="42" y="31">평가·화면</text>
+          <text class="lf" x="42" y="49">eval/ · app/</text>
+          <text class="lh data" x="282" y="31">데이터·증권</text>
+          <text class="lf" x="282" y="49">data/</text>
+          <text class="lh search" x="522" y="31">검색·답변</text>
+          <text class="lf" x="522" y="49">retrieval/</text>
+          <text class="lh rules" x="762" y="31">규칙·계산</text>
+          <text class="lf" x="762" y="49">rules/</text>
+
+          <line class="edge" x1="238" y1="102" x2="280" y2="102" marker-end="url(#ah)"/>
+          <text class="el" x="259" y="95" text-anchor="middle">증권</text>
+
+          <polyline class="edge" points="140,134 140,160 380,160"/>
+          <text class="el" x="260" y="153" text-anchor="middle">질문 · 진료 정보</text>
+          <line class="edge" x1="380" y1="134" x2="380" y2="160"/>
+          <circle class="dot" cx="380" cy="160" r="3.2"/>
+          <polyline class="edge" points="380,160 620,160 620,184" marker-end="url(#ah)"/>
+          <text class="el" x="500" y="153" text-anchor="middle">+ 판 · <tspan class="mono">Certificate</tspan></text>
+          <circle class="dot" cx="620" cy="160" r="3.2"/>
+          <polyline class="edge" points="620,160 740,160 740,214 760,214" marker-end="url(#ah)"/>
+          <text class="el mono" x="680" y="153" text-anchor="middle">CalcInput</text>
+
+          <line class="edge" x1="860" y1="134" x2="860" y2="184" marker-end="url(#ah)"/>
+          <text class="el" x="868" y="165">숫자·근거 쪽</text>
+
+          <line class="edge" x1="478" y1="221" x2="520" y2="221" marker-end="url(#ah)"/>
+          <text class="el mono" x="499" y="214" text-anchor="middle">Chunk</text>
+
+          <line class="edge" x1="620" y1="256" x2="620" y2="288" marker-end="url(#ah)"/>
+          <text class="el" x="628" y="277">조항 5개</text>
+
+          <polyline class="edge" points="860,256 860,322 720,322" marker-end="url(#ah)"/>
+          <text class="el mono" x="790" y="315" text-anchor="middle">CalcResult</text>
+
+          <line class="edge" x1="522" y1="322" x2="240" y2="322" marker-end="url(#ah)"/>
+          <text class="el mono" x="380" y="315" text-anchor="middle">Answer</text>
+
+          <line class="edge dash" x1="90" y1="290" x2="90" y2="136" marker-end="url(#ah)"/>
+          <text class="el" x="100" y="222">되묻기에 답하면</text>
+          <text class="el" x="100" y="240">처음부터 다시</text>
+
+          <rect class="bx eval" x="42" y="70" width="196" height="64" rx="8"/>
+          <text class="t1" x="54" y="91">입력 화면</text>
+          <text class="t2" x="54" y="109">증권·질문·진료 정보 양식</text>
+          <text class="t3" x="54" y="125">2026-09 · 12만 원 · 3번째</text>
+
+          <rect class="bx data" x="282" y="70" width="196" height="64" rx="8"/>
+          <text class="t1" x="294" y="91">증권 읽기 · 판 고르기</text>
+          <text class="t2" x="294" y="109">4항목 추출 → 개인정보 가림</text>
+          <text class="t3" x="294" y="125">→ KB 4세대 26.02</text>
+
+          <rect class="bx rules store" x="762" y="70" width="196" height="64" rx="8"/>
+          <text class="t1" x="774" y="91">규칙표</text>
+          <text class="t2" x="774" y="109">숫자마다 근거 쪽·시행일</text>
+          <text class="t3" x="774" y="125">공제 max(3만, 30%) · 78쪽</text>
+
+          <rect class="bx data store" x="282" y="186" width="196" height="70" rx="8"/>
+          <text class="t1" x="294" y="208">조문 조각</text>
+          <text class="t2" x="294" y="227">2단·표·항 번호 처리 + 꼬리표</text>
+          <text class="t3" x="294" y="245">chunks.jsonl</text>
+
+          <rect class="bx search" x="522" y="186" width="196" height="70" rx="8"/>
+          <text class="t1" x="534" y="208">색인 · 검색</text>
+          <text class="t2" x="534" y="227">판·시행일 필터 → BM25+벡터</text>
+          <text class="t3" x="534" y="245">약관 제3조 · 금감원 기준</text>
+
+          <rect class="bx rules" x="762" y="186" width="196" height="70" rx="8"/>
+          <text class="t1" x="774" y="208">빈칸 확인 · 계산</text>
+          <text class="t2" x="774" y="227">규칙표로 계산 · 빈칸은 되묻기</text>
+          <text class="t3" x="774" y="245">12만−max(3만, 3.6만)=8.4만</text>
+
+          <rect class="bx eval" x="42" y="290" width="196" height="64" rx="8"/>
+          <text class="t1" x="54" y="311">결과 화면</text>
+          <text class="t2" x="54" y="329">3층 답변 · 원문 보기 · 되묻기</text>
+          <text class="t3" x="54" y="345">Streamlit</text>
+
+          <rect class="bx search" x="522" y="290" width="196" height="64" rx="8"/>
+          <text class="t1" x="534" y="311">답변 3층 + 인용</text>
+          <text class="t2" x="534" y="329">금액 / 주의점 / 확인 불가</text>
+          <text class="t3" x="534" y="345">8.4만 원 · 78쪽 · 부위?</text>
+
+          <text class="el" x="980" y="386" text-anchor="end">틀린 문항은 원인을 고쳐서 다시</text>
+          <rect class="band" x="20" y="392" width="960" height="110" rx="10"/>
+          <text class="bt" x="36" y="413">평가 · 실험마다</text>
+
+          <line class="edge" x1="220" y1="454" x2="278" y2="454" marker-end="url(#ah)"/>
+          <text class="el mono" x="249" y="447" text-anchor="middle">GoldItem</text>
+          <line class="edge" x1="464" y1="454" x2="522" y2="454" marker-end="url(#ah)"/>
+          <text class="el mono" x="493" y="447" text-anchor="middle">Answer</text>
+          <line class="edge" x1="708" y1="454" x2="766" y2="454" marker-end="url(#ah)"/>
+          <text class="el" x="737" y="447" text-anchor="middle">점수</text>
+          <polyline class="edge dash" points="952,454 988,454 988,74" marker-end="url(#ah)"/>
+
+          <rect class="bx eval store" x="36" y="424" width="184" height="60" rx="8"/>
+          <text class="t1" x="48" y="445">정답 30문항</text>
+          <text class="t2" x="48" y="462">질문·입력·기대 답·정답 쪽</text>
+          <text class="t3" x="48" y="477">gold_v0.jsonl</text>
+
+          <rect class="bx eval" x="280" y="424" width="184" height="60" rx="8"/>
+          <text class="t1" x="292" y="445">위 흐름에 넣기</text>
+          <text class="t2" x="292" y="462">30문항 × 설정 하나씩</text>
+          <text class="t3" x="292" y="477">Baseline 0 → 최종</text>
+
+          <rect class="bx eval" x="524" y="424" width="184" height="60" rx="8"/>
+          <text class="t1" x="536" y="445">채점</text>
+          <text class="t2" x="536" y="462">Hit@5 · MRR · 금액 · 인용</text>
+          <text class="t3" x="536" y="477">버전 · 근거 충실도(10개)</text>
+
+          <rect class="bx eval" x="768" y="424" width="184" height="60" rx="8"/>
+          <text class="t1" x="780" y="445">실험 기록표</text>
+          <text class="t2" x="780" y="462">설정마다 점수 한 줄</text>
+          <text class="t3" x="780" y="477">eval/runs/</text>
+        </svg>
+      </div>
+      <figcaption>세로 칸은 역할이고, 상자 색은 그 일을 맡은 역할이에요. 역할 칸을 넘는 화살표(Certificate · CalcInput · Chunk · CalcResult · Answer)가 서로 넘겨주는 데이터이고, 그 모양을 <code>CONTRACT.md</code>에서 정해요. 이 그림은 권고안 기준이라 금액의 숫자가 규칙표에서 와요. 검색은 답변에 붙일 근거 조항을 찾아요(‘팀이 정할 것’ 1번).</figcaption>
+    </figure>
+
+    <div class="answer" aria-label="예시 질문에 시스템이 돌려줄 답">
+      <p class="answer-title">시스템이 돌려줄 답 (예시)</p>
+      <div class="layer">
+        <p class="ln">① 약관상 예상 금액</p>
+        <div class="body">
+          <p class="amt">84,000원</p>
+          <p>120,000원 − max(30,000원, 36,000원). 근거는 4세대(26.02) 비급여 실손의료비 특별약관 제3조의 3대 비급여 공제금액·보장한도 표(인쇄 78쪽)예요. 계약일부터 1년 안에서 3번째라 최초 10회 안이고, 연 350만 원·50회 한도 안이에요.</p>
+        </div>
+      </div>
+      <div class="layer">
+        <p class="ln">② 공개 기준상 주의점</p>
+        <div class="body">
+          <p>7월 1일 이후 진료라 금감원 체외충격파 분쟁조정기준도 함께 봐야 해요. 정해진 7개 부위의 적응증, 부위당 연 6회·전체 연 12회, 주 1회가 기준이에요. <b>치료 부위와 질환을 알려 주시면 확인할게요.</b> (되묻기)</p>
+        </div>
+      </div>
+      <div class="layer">
+        <p class="ln">③ 확인할 수 없는 것</p>
+        <div class="body">
+          <p>보험사의 의료자문과 내부 심사 결과는 알 수 없어요. 실제 지급액은 심사에 따라 달라질 수 있어요.</p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section id="roles">
+    <div class="sec-head">
+      <h2>역할 4개</h2>
+      <p>폴더와 브랜치 이름은 GitHub 협업 가이드 8장을 따랐어요. 담당자는 팀이 정해요. 카드의 ‘맞는 사람’은 정할 때 참고만 하세요.</p>
+    </div>
+    <div class="roles">
+
+      <article class="role">
+        <header>
+          <span class="chip data">데이터·증권</span>
+          <span class="path">data/ · 브랜치 예 data/kb-pdf-parse</span>
+        </header>
+        <ul class="jobs">
+          <li>팀 약관 3개(5세대 26.07, 4세대 26.02·24.01)와 기준 원문을 <code>data/raw/</code>에 올리고 판 목록을 만들어요. 판마다 PDF 쪽과 인쇄 쪽의 차이와 판매 기간도 적어요. 판매 기간이 비어 있으면 판 이름이 없는 증권은 되묻기(<code>ASK_VERSION_LABEL</code>)로 가요.</li>
+          <li>PDF 글자를 뽑아 조문 단위로 자르고 꼬리표(판·문서 층·조·항·쪽·시행일)를 붙여요. 2단 쪽, 표, 5세대의 깨진 항 번호를 처리해요.</li>
+          <li>별칭 사전을 만들어요. 예: 도수 → 도수치료 → 근골격계 이학요법치료(5세대 약관의 이름).</li>
+          <li>증권에서 4항목을 뽑고 개인정보를 가려요. 실패하면 양식 입력으로 넘겨요. 영수증 견본에서 관리급여 도수치료가 어느 칸에 찍히는지도 확인해요.</li>
+        </ul>
+        <dl>
+          <div><dt>넘겨줘요</dt><dd><code>Chunk</code> <span class="to search">→ 검색</span> · 판 목록·<code>Certificate</code> <span class="to rules">→ 규칙</span></dd></div>
+          <div><dt>첫날 견본</dt><dd>5세대 조각 10개 (체외충격파·도수 조항 포함)</dd></div>
+          <div><dt>완료 기준</dt><dd>검색 대상 쪽(5세대 약 61쪽, 4세대 각 약 45쪽)이 빠짐없이 조각이 되고, 무작위 10쪽이 원문과 같아요.</dd></div>
+          <div><dt>맞는 사람</dt><dd>PDF·텍스트 처리를 해 봤거나, 원문 대조를 꼼꼼히 하는 사람</dd></div>
+        </dl>
+        <p class="owner">담당 <span class="blank"></span></p>
+      </article>
+
+      <article class="role">
+        <header>
+          <span class="chip search">검색·답변</span>
+          <span class="path">retrieval/ · 브랜치 예 retrieval/hybrid-search</span>
+        </header>
+        <ul class="jobs">
+          <li>조각으로 색인을 만들어요. 벡터는 Chroma(text-embedding-3-small), 키워드는 BM25(Kiwi)예요.</li>
+          <li>판·시행일 필터를 건 Hybrid 검색으로 상위 5개 조항을 찾아요.</li>
+          <li>검색 결과와 계산 결과로 3층 답변을 만들고, 문장마다 근거 쪽을 붙여요(구조화 출력).</li>
+          <li>전체 흐름을 함수 하나로 이어요. 실험 설정(Baseline 0·1, 실험 1~3)을 바꿔 끼울 수 있게 만들어요.</li>
+          <li>프롬프트부터 손봐요. 10/22 실제 호출 시험에서 프롬프트 v0은 ② 주의점 층을 빼먹고 반말로 답했어요. 고칠 때마다 <code>prompt_version</code>을 올려요.</li>
+          <li>개인정보를 가린 입력(<code>pii_masked=true</code>)만 LLM에 보내요. 가리지 않은 입력이 오면 부르지 않고 오류를 내요.</li>
+        </ul>
+        <dl>
+          <div><dt>받아요</dt><dd><code>UserInput</code> ← 화면 · <code>Chunk</code> ← 데이터 · <code>CalcResult</code> ← 규칙</dd></div>
+          <div><dt>넘겨줘요</dt><dd><code>Answer</code> <span class="to eval">→ 화면·평가</span></dd></div>
+          <div><dt>첫날 견본</dt><dd>견본 조각 10개로 ‘질문 → 조각 5개’가 돌아가는 함수</dd></div>
+          <div><dt>완료 기준</dt><dd>30문항 모두 답이 나오고 금액 문장마다 근거 쪽이 붙어요. 실험마다 Hit@5·MRR이 기록표에 남아요.</dd></div>
+          <div><dt>맞는 사람</dt><dd>LangChain·Chroma 실습 코드를 가장 많이 돌려 본 사람</dd></div>
+        </dl>
+        <p class="owner">담당 <span class="blank"></span></p>
+      </article>
+
+      <article class="role">
+        <header>
+          <span class="chip rules">규칙·계산</span>
+          <span class="path">rules/ · 브랜치 예 rules/3nb-calc</span>
+        </header>
+        <ul class="jobs">
+          <li>규칙표를 만들어요. 숫자 하나에 한 줄(값·판·시행일·근거 쪽)이에요. 예: 4세대 3대 비급여 공제 = 3만 원과 30% 중 큰 금액. 모든 치료에 쓰는 줄은 <code>treatments</code>에 <code>*</code>를 적어요(빈칸은 오류).</li>
+          <li>계산 함수: 4세대 3대 비급여, 5세대 중증 3대 비급여, 그리고 v4대로 간다면 5세대 비중증 통원까지. 같은 날 여러 항목(외래+처방, 두 부위)은 <code>visit.all_items()</code>로 합치고, 비율을 곱한 금액은 <code>ratio_amount()</code>로 원 미만을 버려요.</li>
+          <li>빈칸 규칙: 금액이나 주의점에 필요한 칸이 비면 되묻기 코드를 돌려줘요.</li>
+          <li>이력 세기와 7/1 분기: ‘연간’ 정의 3개(계약일 기준·7/1 이후 첫 치료일 기준·회계연도), 10회 단위 확인, 50회·350만 원, 영수증 칸(급여·비급여).</li>
+        </ul>
+        <dl>
+          <div><dt>받아요</dt><dd><code>CalcInput</code> ← 흐름(검색) · 판 목록 ← 데이터</dd></div>
+          <div><dt>넘겨줘요</dt><dd><code>CalcResult</code> <span class="to search">→ 검색</span> <span class="to eval">→ 평가</span></dd></div>
+          <div><dt>첫날 견본</dt><dd>대표 5문항의 계산 결과</dd></div>
+          <div><dt>완료 기준</dt><dd>정답의 금액 문항이 모두 맞고, 경계값 테스트(6/30과 7/1, 10회째와 11회째, 350만 원 앞뒤)가 통과해요.</dd></div>
+          <div><dt>맞는 사람</dt><dd>약관 표의 숫자를 끝까지 따라가 보는 사람</dd></div>
+        </dl>
+        <p class="owner">담당 <span class="blank"></span></p>
+      </article>
+
+      <article class="role">
+        <header>
+          <span class="chip eval">평가·화면</span>
+          <span class="path">eval/ · app/ · 브랜치 예 app/result-page</span>
+        </header>
+        <ul class="jobs">
+          <li>정답 30문항을 검수해요. 초안의 쪽 번호와 금액을 팀 약관 파일로 다시 확인하는 게 핵심이에요. 금액 10문항은 규칙 담당이 아닌 2명이 따로 계산해 맞춰요.</li>
+          <li>채점 코드: Hit@5·MRR·금액 일치·인용 정확도·버전 정확도. 근거 충실도는 10문항을 사람이 채점해요.</li>
+          <li>실험을 돌리고 기록표를 채워요(Baseline 0 → 최종).</li>
+          <li>Streamlit 화면: 증권 올리기 → 진료 정보 양식 → 3층 답변과 원문 보기. 질문·질환명은 <code>mask_pii()</code>로 가린 뒤 <code>pii_masked=true</code>로 넘겨요.</li>
+          <li>실험 기록(<code>eval/runs/</code>)에는 정답 문항 같은 합성 입력만 남겨요. 실제 사용자의 진료 정보는 저장하지 않아요.</li>
+        </ul>
+        <dl>
+          <div><dt>받아요</dt><dd><code>Answer</code> ← 검색 · <code>CalcResult</code> ← 규칙</dd></div>
+          <div><dt>넘겨줘요</dt><dd><code>GoldItem</code>·채점표 <span class="to all">→ 모두</span> · <code>UserInput</code>(양식) <span class="to search">→ 흐름</span></dd></div>
+          <div><dt>첫날 견본</dt><dd>대표 5문항(질문·세션 입력·기대 금액·정답 쪽)</dd></div>
+          <div><dt>완료 기준</dt><dd>명령 한 번으로 30문항 채점표가 나오고, 시연 시나리오 3개가 화면에서 끝까지 돌아가요.</dd></div>
+          <div><dt>맞는 사람</dt><dd>검수가 꼼꼼하고, 화면을 직접 만들어 보고 싶은 사람</dd></div>
+        </dl>
+        <p class="owner">담당 <span class="blank"></span></p>
+      </article>
+
+    </div>
+    <p class="note">약속 문서 v0.2(<code>CONTRACT.md</code>·<code>schemas.py</code>)는 준비됐어요(자체 점검 통과). 정답 30문항 초안은 정재우가 이어서 써서 공유하고, 각 담당이 자기 칸을 검수해요.</p>
+  </section>
+
+  <section id="schedule">
+    <div class="sec-head">
+      <h2>일정 (10/22 ~ 10/29)</h2>
+      <p>오후 프로젝트 시간 기준이에요. 색 글씨 화살표(예: <span class="to search">→ 검색</span>)는 그날 그 역할에 넘겨주는 것이에요.</p>
+    </div>
+    <p class="prep"><b>준비 (10/21~22)</b>팀장이 저장소를 만들고 초대해요(가이드 2장). 데이터 형식 약속 v0.2는 준비됐고, 정재우가 정답 대표 5문항을 이어서 공유해요. 사전기획서 v4의 고칠 곳 3개(관리급여 도수치료, 부지급률 14.07%, Baseline 1)를 반영해요.</p>
+    <div class="tbl-wrap">
+      <table class="tbl stack sched">
+        <colgroup><col class="rh"><col><col><col><col><col><col></colgroup>
+        <thead>
+          <tr>
+            <th scope="col"><span class="sr">역할</span></th>
+            <th scope="col">10/22 목</th>
+            <th scope="col" class="ms">10/23 금<span class="badge">중간 점검</span></th>
+            <th scope="col">10/26 월</th>
+            <th scope="col">10/27 화</th>
+            <th scope="col">10/28 수</th>
+            <th scope="col" class="ms">10/29 목<span class="badge">발표</span></th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row"><span class="chip all">공통</span></th>
+            <td data-label="10/22 목"><ul><li>시작 30분: 저장소 연습(가이드 9장)</li><li>약속 문서 함께 읽고 합치기</li><li>끝 15분: 받은 견본이 약속 모양과 맞는지 확인</li></ul></td>
+            <td data-label="10/23 금" class="ms"><ul><li>끝 30분: 대표 5문항이 처음부터 끝까지 통과하는지</li><li>범위·검토형 결정</li></ul></td>
+            <td data-label="10/26 월"><ul><li>끝 15분: 실험 1~3 결과 함께 보기</li></ul></td>
+            <td data-label="10/27 화"><ul><li>시연 시나리오 3개 확정</li></ul></td>
+            <td data-label="10/28 수"><ul><li>발표 자료 · 리허설</li><li>(선택) FastAPI·Docker로 감싸기</li></ul></td>
+            <td data-label="10/29 목" class="ms"><ul><li>발표</li></ul></td>
+          </tr>
+          <tr>
+            <th scope="row"><span class="chip data">데이터·증권</span></th>
+            <td data-label="10/22 목"><ul><li>약관 3개·기준 원문 → <code>data/raw/</code></li><li>판 목록(쪽 차이·판매 기간 포함)</li><li>5세대 조각 견본 10개 <span class="to search">→ 검색</span></li></ul></td>
+            <td data-label="10/23 금" class="ms"><ul><li>5세대 전체 + 4세대 2판 조각</li><li>별칭 사전</li><li>무작위 10쪽 원문 대조</li></ul></td>
+            <td data-label="10/26 월"><ul><li>증권 4항목 추출 · 개인정보 가림 <span class="to rules">→ 규칙</span></li><li>영수증 견본 칸 확인</li></ul></td>
+            <td data-label="10/27 화"><ul><li>오답 중 조각·별칭이 원인인 것 고치기</li></ul></td>
+            <td data-label="10/28 수"><ul><li>발표: 데이터·추출 1장</li></ul></td>
+            <td data-label="10/29 목" class="ms empty">—</td>
+          </tr>
+          <tr>
+            <th scope="row"><span class="chip search">검색·답변</span></th>
+            <td data-label="10/22 목"><ul><li>견본 조각으로 색인·검색 뼈대</li><li>Baseline 0(LLM만) 답변 함수</li><li>프롬프트 v1(② 층 빠짐·반말 고치기)</li></ul></td>
+            <td data-label="10/23 금" class="ms"><ul><li>Hybrid + 판·시행일 필터</li><li>3층 답변 생성 <span class="to eval">→ 평가</span></li><li>Baseline 1</li></ul></td>
+            <td data-label="10/26 월"><ul><li>실험 1~3 설정 바꿔 끼우기</li></ul></td>
+            <td data-label="10/27 화"><ul><li>계산 결과를 넣은 최종 설정</li><li>(필요하면) 리랭커·MMR</li></ul></td>
+            <td data-label="10/28 수"><ul><li>발표: 검색·실험 1장</li></ul></td>
+            <td data-label="10/29 목" class="ms empty">—</td>
+          </tr>
+          <tr>
+            <th scope="row"><span class="chip rules">규칙·계산</span></th>
+            <td data-label="10/22 목"><ul><li>규칙표 v0 · 계산 함수 뼈대</li><li>대표 5문항 계산 <span class="to eval">→ 평가</span>와 대조</li></ul></td>
+            <td data-label="10/23 금" class="ms"><ul><li>빈칸 규칙과 되묻기 코드</li><li>7/1 분기(영수증 칸)</li><li>이력 세기(‘연간’ 3정의)</li></ul></td>
+            <td data-label="10/26 월"><ul><li>계산을 전체 흐름에 연결 <span class="to search">→ 검색</span></li><li>(v4안이면) LLM 숫자 추출과 비교</li></ul></td>
+            <td data-label="10/27 화"><ul><li>경계값 테스트</li><li>금감원 기준 주의 코드</li></ul></td>
+            <td data-label="10/28 수"><ul><li>발표: 계산·문서 층 1장</li></ul></td>
+            <td data-label="10/29 목" class="ms empty">—</td>
+          </tr>
+          <tr>
+            <th scope="row"><span class="chip eval">평가·화면</span></th>
+            <td data-label="10/22 목"><ul><li>정답 30 검수, 대표 5문항 먼저 <span class="to all">→ 모두</span></li><li>금액 10문항 따로 계산(+1명)</li></ul></td>
+            <td data-label="10/23 금" class="ms"><ul><li>채점 코드</li><li>Baseline 0·1 채점</li></ul></td>
+            <td data-label="10/26 월"><ul><li>실험 1~3 채점</li><li>오답 원인 분류 <span class="to all">→ 해당 역할</span></li><li>입력 양식 뼈대</li></ul></td>
+            <td data-label="10/27 화"><ul><li>Streamlit 화면 완성</li><li>최종 채점</li></ul></td>
+            <td data-label="10/28 수"><ul><li>결과 표·그래프</li><li>발표 흐름</li></ul></td>
+            <td data-label="10/29 목" class="ms empty">—</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <section id="data">
+    <div class="sec-head">
+      <h2>역할 사이에 넘겨주는 데이터</h2>
+      <p>모양은 <code>CONTRACT.md</code>(설명)와 <code>schemas.py</code>(코드) 한 곳에서 정해요. 아래는 뼈대이고, 칸 이름과 코드 목록 전체는 약속 문서 초안 v0.1에 있어요.</p>
+    </div>
+    <div class="tbl-wrap">
+      <table class="tbl stack">
+        <thead>
+          <tr><th scope="col">기록</th><th scope="col">무엇</th><th scope="col">칸 예</th><th scope="col">만드는 역할</th><th scope="col">쓰는 역할</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row"><code>PolicyVersion</code><span class="sub">판 목록</span></th>
+            <td data-label="무엇">지원하는 약관 판</td>
+            <td data-label="칸 예">세대, 판, 판매 기간, 파일, PDF와 인쇄 쪽 차이</td>
+            <td data-label="만드는 역할"><span class="chip data">데이터</span></td>
+            <td data-label="쓰는 역할"><span class="chips"><span class="chip o search">검색</span><span class="chip o rules">규칙</span><span class="chip o eval">평가</span></span></td>
+          </tr>
+          <tr>
+            <th scope="row"><code>Chunk</code><span class="sub">조문 조각</span></th>
+            <td data-label="무엇">검색 단위</td>
+            <td data-label="칸 예">판, 문서 층, 조·항, PDF 쪽·인쇄 쪽, 시행일</td>
+            <td data-label="만드는 역할"><span class="chip data">데이터</span></td>
+            <td data-label="쓰는 역할"><span class="chips"><span class="chip o search">검색</span></span></td>
+          </tr>
+          <tr>
+            <th scope="row"><code>Certificate</code><span class="sub">증권 4항목</span></th>
+            <td data-label="무엇">개인정보를 가린 증권 요약</td>
+            <td data-label="칸 예">상품명, 가입일·재가입일, 특약, 가입금액</td>
+            <td data-label="만드는 역할"><span class="chip data">데이터</span></td>
+            <td data-label="쓰는 역할"><span class="chips"><span class="chip o rules">규칙</span><span class="chip o search">검색</span></span></td>
+          </tr>
+          <tr>
+            <th scope="row"><code>UserInput</code><span class="sub">화면 입력</span></th>
+            <td data-label="무엇">질문·증권·진료 정보. 정답 문항의 입력도 같은 모양이라 평가가 제품과 같은 입구로 들어가요</td>
+            <td data-label="칸 예">질문, 증권, 이번 진료(같은 날 항목 <code>items</code> 포함), 이력, 개인정보를 가렸는지(<code>pii_masked</code>)</td>
+            <td data-label="만드는 역할"><span class="chip eval">화면</span></td>
+            <td data-label="쓰는 역할"><span class="chips"><span class="chip o search">검색(흐름)</span></span></td>
+          </tr>
+          <tr>
+            <th scope="row"><code>CalcInput</code><span class="sub">계산 입력</span></th>
+            <td data-label="무엇">화면 입력(<code>UserInput</code>)에 고른 판을 더한 것</td>
+            <td data-label="칸 예">판, 계약일, 담보, 진료일, 치료, 부위, 질환, 진료비, 영수증 칸(급여·비급여), 같은 날 항목, 날짜별 이력</td>
+            <td data-label="만드는 역할"><span class="chip search">검색(흐름)</span></td>
+            <td data-label="쓰는 역할"><span class="chips"><span class="chip o rules">규칙</span></span></td>
+          </tr>
+          <tr>
+            <th scope="row"><code>RuleRow</code><span class="sub">규칙표 한 줄</span></th>
+            <td data-label="무엇">계산에 쓰는 숫자와 근거</td>
+            <td data-label="칸 예">규칙 이름, 값, 판, 시행일, 근거 쪽</td>
+            <td data-label="만드는 역할"><span class="chip rules">규칙</span></td>
+            <td data-label="쓰는 역할"><span class="chips"><span class="chip o rules">규칙</span><span class="chip o eval">평가</span></span></td>
+          </tr>
+          <tr>
+            <th scope="row"><code>CalcResult</code><span class="sub">계산 결과</span></th>
+            <td data-label="무엇">금액 상태와 식</td>
+            <td data-label="칸 예">금액 상태, 금액, 식, 근거, 주의 코드, 되묻기 코드, 한도·횟수 현황(부위별, 보상 여부를 몰라 보상으로 센 횟수)</td>
+            <td data-label="만드는 역할"><span class="chip rules">규칙</span></td>
+            <td data-label="쓰는 역할"><span class="chips"><span class="chip o search">검색</span><span class="chip o eval">평가</span></span></td>
+          </tr>
+          <tr>
+            <th scope="row"><code>Answer</code><span class="sub">답변</span></th>
+            <td data-label="무엇">3층 문장과 인용</td>
+            <td data-label="칸 예">금액·주의점·확인 불가 문장, 인용, 찾아본 범위(문서 목록·기준일)</td>
+            <td data-label="만드는 역할"><span class="chip search">검색</span></td>
+            <td data-label="쓰는 역할"><span class="chips"><span class="chip o eval">화면·평가</span></span></td>
+          </tr>
+          <tr>
+            <th scope="row"><code>GoldItem</code><span class="sub">정답</span></th>
+            <td data-label="무엇">채점 기준</td>
+            <td data-label="칸 예">질문, 세션 입력, 기대 금액, 정답 조항, 문항 유형, 치료 태그</td>
+            <td data-label="만드는 역할"><span class="chip eval">평가</span></td>
+            <td data-label="쓰는 역할"><span class="chips"><span class="chip o all">모두</span></span></td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <p class="mini-h">금액 상태(<code>amount_status</code>) 6가지</p>
+    <ul class="status">
+      <li><code>computed</code>계산함<span>4세대 체외충격파 12만 원 → 8.4만 원</span></li>
+      <li><code>needs_input</code>되묻기 필요<span>가입 시기·진료일이 없는 질문</span></li>
+      <li><code>not_covered</code>보상하지 않음(0원 확정)<span>5세대 비중증 체외충격파</span></li>
+      <li><code>not_calculated</code>보상되지만 금액은 계산하지 않음<span>7/1 이후 급여로 받은 도수치료</span></li>
+      <li><code>withheld</code>근거끼리 맞지 않아 보류<span>지금은 해당 사례가 없어 정답에 넣지 않음</span></li>
+      <li><code>out_of_scope</code>범위 밖<span>치과 임플란트, 타사 계약</span></li>
+    </ul>
+
+    <div class="pair">
+      <figure class="codefig">
+        <figcaption>예시 질문이 규칙·계산에 들어가고 나오는 모양 (약속 v0.2)</figcaption>
+<pre><code><span class="cm"># CalcInput: 흐름 → 규칙·계산</span>
+calc_input = {
+    "doc_id": "KB_4G_2602",            <span class="cm"># 판 고르기 결과</span>
+    "generation": 4,
+    "contract_date": "2026-03-10",     <span class="cm"># 약관 '연간'(계약일 기준 1년) 계산용</span>
+    "coverages": [...],                <span class="cm"># 증권의 담보</span>
+    "visit": {
+        "visit_date": "2026-09-10",    <span class="cm"># 날짜는 ISO 형식</span>
+        "treatment": "eswt",           <span class="cm"># 체외충격파 (코드 목록)</span>
+        "billing_category": "nonbenefit",  <span class="cm"># 영수증 칸: 비급여</span>
+        "cost_krw": 120000,            <span class="cm"># 원 단위 정수</span>
+        "body_parts": None,            <span class="cm"># None = 모름 → 되묻기</span>
+        "disease": None,
+    },
+    "history": [                       <span class="cm"># '올해 몇 번째' 대신 날짜별 이력</span>
+        {"date": "2026-08-20", "treatment": "eswt", "billing_category": "nonbenefit"},
+        {"date": "2026-09-03", "treatment": "eswt", "billing_category": "nonbenefit"},
+    ],
+}
+
+<span class="cm"># CalcResult: 규칙·계산 → 답변·평가</span>
+calc_result = {
+    "amount_status": "computed",
+    "amount_krw": 84000,
+    "formula": "120,000 - max(30,000, 36,000)",
+    "evidence": [{"doc_id": "KB_4G_2602", "page_pdf": 79, "page_printed": "78",
+                  "article": "비급여 실손의료비 특별약관 3대비급여 표"}],
+    "warnings": ["FSS_ESWT_APPLIES"],              <span class="cm"># 7/1 이후 체외충격파</span>
+    "ask_back": ["ASK_BODY_PART", "ASK_DISEASE"],  <span class="cm"># 금감원 기준 확인용</span>
+}</code></pre>
+      </figure>
+      <div class="princ">
+        <p class="mini-h">약속 문서의 기본 규칙</p>
+        <ul class="principles">
+          <li>칸 이름은 영어 snake_case로 쓰고, 뜻은 한국어 주석으로 달아요.</li>
+          <li>날짜는 <code>2026-09-10</code> 형식, 금액은 원 단위 정수, 비율은 0~1(30%는 <code>0.3</code>)이에요. 비율을 곱한 금액은 <code>ratio_amount()</code>로 원 미만을 버려요. 약관에 원 미만 규정이 없어서 모두 같은 함수로 맞춰요.</li>
+          <li><code>None</code>은 ‘모름’, 빈 목록 <code>[]</code>은 ‘없음’이에요. 둘을 섞지 않아요.</li>
+          <li>치료·부위·문서 층·주의·되묻기는 정해진 코드 목록에서만 골라요.</li>
+          <li>근거는 문서 id + 쪽 + 조항으로 적어요. 쪽은 PDF 쪽과 인쇄 쪽을 둘 다 남겨요. 조각 id는 색인을 다시 만들면 바뀌어서 쓰지 않아요.</li>
+          <li>증권은 읽자마자 개인정보를 가리고, 원본은 <code>private/</code>에만 둬요.</li>
+          <li>질문·질환명은 <code>mask_pii()</code>로 가린 뒤에만 LLM에 보내요. 실험 기록에는 합성 입력만 남겨요.</li>
+        </ul>
+      </div>
+    </div>
+  </section>
+
+  <section id="promises">
+    <div class="sec-head">
+      <h2>함께 지킬 약속</h2>
+      <p>브랜치·커밋·PR 방법은 GitHub 협업 가이드를 따르고, 여기에는 이 프로젝트에만 필요한 것을 적었어요.</p>
+    </div>
+    <ul class="rules-list">
+      <li><b>약속을 바꿀 땐 받는 사람이 확인해요</b><p>Chunk 칸을 바꾸면 검색 담당, CalcResult를 바꾸면 검색·평가 담당이 확인해요. 자기 폴더만 바꾼 PR은 바로 합쳐도 돼요(가이드 8장). 코드표나 규칙표 예시를 바꾸면 <code>python schemas.py --sync-contract</code>로 약속 문서를 다시 채우고 자체 점검을 돌려요.</p></li>
+      <li><b>견본 먼저 넘겨요</b><p>첫날 작은 견본을 넘기고, 받는 사람은 약속 모양과 맞는지 그날 바로 확인해요.</p></li>
+      <li><b>약관 PDF는 한 벌만 써요</b><p><code>data/raw/</code>의 파일만 써요. 파일이 다르면 정답의 ‘몇 쪽’이 어긋나요.</p></li>
+      <li><b>숫자는 규칙표에 둬요</b><p>코드에 숫자를 직접 쓰지 않고 근거 쪽과 함께 규칙표에 둬요. 기준이 바뀌면 표 한 줄을 고치고 채점을 다시 돌려요.</p></li>
+      <li><b>LLM 실행은 횟수를 먼저 세요</b><p>30문항 × 설정 수만큼 호출돼요. Hit@5·MRR은 답변을 만들지 않고 재서 LLM 호출이 필요 없어요(질문 임베딩만).</p></li>
+      <li><b>틀린 문항은 원인부터 적어요</b><p>조각, 별칭, 규칙표, 프롬프트 중 어디서 틀렸는지 적고 그 역할에 넘겨요. 발표의 ‘문제 → 선택 → 결과’ 기록이 돼요.</p></li>
+    </ul>
+  </section>
+
+  <section id="decide">
+    <div class="sec-head">
+      <h2>팀이 정할 것</h2>
+      <p>사전기획서 v4와 지금까지 확인한 내용이 다른 곳이에요. 권고를 적어 두었지만 결정은 팀이 해요. 약속 문서가 가정한 것 14개 전체는 <code>CONTRACT.md</code> 10장에 있어요.</p>
+    </div>
+    <div class="tbl-wrap">
+      <table class="tbl stack dec">
+        <thead>
+          <tr><th scope="col">정할 것</th><th scope="col">v4에 적힌 것</th><th scope="col">권고</th><th scope="col">이유</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">1. 금액의 숫자</th>
+            <td data-label="v4에 적힌 것">질문마다 LLM이 조항에서 숫자를 뽑아 코드로 계산</td>
+            <td data-label="권고" class="rec">사람이 검증한 규칙표로 계산하고, LLM 추출은 실험 한 칸으로 비교해요</td>
+            <td data-label="이유" class="why">필요한 숫자는 수십 개뿐이에요. 추출이 한 번 틀리면 그대로 금액 오류가 되고, 규칙표가 있어야 추출 정확도도 잴 수 있어요. 10/22 실제 호출 1회에서 gpt-4o-mini는 숫자 7개 중 5개만 맞혔어요.</td>
+          </tr>
+          <tr>
+            <th scope="row">2. 계산 범위</th>
+            <td data-label="v4에 적힌 것">금액 10문항 중 5세대 비중증 통원 4개</td>
+            <td data-label="권고" class="rec">v4대로 넣고, 규칙표에 5세대 비중증 줄을 더해요</td>
+            <td data-label="이유" class="why">메인 사용자가 5세대 가입자라 가장 흔한 질문이에요. 규칙·계산 일이 조금 늘어요.</td>
+          </tr>
+          <tr>
+            <th scope="row">3. Baseline 1</th>
+            <td data-label="v4에 적힌 것">약관 전체를 프롬프트에 넣기</td>
+            <td data-label="권고" class="rec">고른 판의 검색 대상 쪽만 통째로 넣어요</td>
+            <td data-label="이유" class="why">전체는 4세대 약 14.2만, 5세대 약 16.8만 토큰이라 gpt-4o-mini 한도(12.8만)를 넘어요. 검색 대상만이면 약 5.6만·7.8만이라 들어가요.</td>
+          </tr>
+          <tr>
+            <th scope="row">4. 근거의 ‘쪽’</th>
+            <td data-label="v4에 적힌 것">인쇄 쪽 + 차이 표</td>
+            <td data-label="권고" class="rec">두 번호를 다 저장해요. 채점은 PDF 쪽, 화면에는 인쇄 쪽</td>
+            <td data-label="이유" class="why">KB 약관은 두 번호가 1~2쪽 달라요(4세대 1, 5세대 2). 채점에 한 가지만 쓰면 어긋날 일이 없어요.</td>
+          </tr>
+          <tr>
+            <th scope="row">5. 7/1 이후 도수치료</th>
+            <td data-label="v4에 적힌 것">4·5세대 모두 ‘보험사 확인 필요’</td>
+            <td data-label="권고" class="rec">5세대는 ‘급여로 보상’이라고 안내해요(금융위 5세대 Q&amp;A 6번). 4세대는 공식 문장이 없어 ‘확인 불가’로 둬요. 비급여로 받았다면 실손이 적용되지 않는다고 안내하고 병원 확인을 권해요(복지부 Q7·Q14).</td>
+            <td data-label="이유" class="why">5세대 금액(1회 약 2,090원, 영수증의 원 단위 절사에 따라 조금 달라요)까지 내려면 의료기관 종류와 영수증의 급여 금액이 더 필요해요. 중간 점검 뒤 여유가 있으면 해요.</td>
+          </tr>
+          <tr>
+            <th scope="row">6. 중간 점검에서 줄일 것</th>
+            <td data-label="v4에 적힌 것">없음</td>
+            <td data-label="권고" class="rec">대표 5문항이 끝까지 통과하지 못하면 4세대 24.01을 빼요. 검토형은 여유가 있을 때만 해요.</td>
+            <td data-label="이유" class="why">5세대가 메인이 됐어요. 24.01은 v4도 26.02와 핵심 숫자가 같다고 적었어요.</td>
+          </tr>
+          <tr>
+            <th scope="row">7. 정답 30문항 구성</th>
+            <td data-label="v4에 적힌 것">금액 10 · 확인 불가 2 · 보장 5 · 버전 3 · 층/경계 4 · 되묻기 3 · 거절 3</td>
+            <td data-label="권고" class="rec">v4 구성을 따르고 치료 종류는 태그로 붙여요. 5세대 도수 문항은 ‘보장 여부’로 옮기고, 빈 ‘확인 불가’ 자리는 v4 예시 4(두 부위 중 어느 부위 한도에서 빼는지)로 채워요.</td>
+            <td data-label="이유" class="why">보험료 인상 질문은 약관의 할인·할증 조항으로 답할 수 있어요. 거절 문항에서 빼고 다른 범위 밖 질문으로 바꿔요.</td>
+          </tr>
+          <tr>
+            <th scope="row">8. 판 목록의 판매 기간</th>
+            <td data-label="v4에 적힌 것">없음</td>
+            <td data-label="권고" class="rec">데이터 담당이 KB 상품공시실의 판매기간으로 채워요. 채우기 전에는 판 이름이 없는 증권에 되물어요(<code>ASK_VERSION_LABEL</code>).</td>
+            <td data-label="이유" class="why">가까운 판을 짐작해 답하면 버전 혼동이 생겨요. 채우고 나면 v4 예시 7(2022년 가입, 지원하지 않는 판)에 바로 ‘지원하지 않는 판’이라고 답할 수 있어요.</td>
+          </tr>
+          <tr>
+            <th scope="row">9. 5세대 중증 3대비급여 한도</th>
+            <td data-label="v4에 적힌 것">금액 문항 1개(5세대 중증)</td>
+            <td data-label="권고" class="rec">26.09판 기준으로 공제 max(3만, 30%), 350만 원·50회, 최초 10회 뒤 10회 단위 확인을 규칙표에 넣었어요. 팀 26.07판과 증권으로 다시 확인해요.</td>
+            <td data-label="이유" class="why">같은 약관의 요약표(26.09판 p.13)는 ‘연간 보험가입금액 한도’라고 써서, 350만 원이 가입금액과 같은지 확인이 필요해요.</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <footer class="src">
+    <p><b>근거</b></p>
+    <ul>
+      <li>팀 사전기획서 v4(2026-10-21)와 v4 검토 메모</li>
+      <li>데이터 형식 약속 v0.2(<code>CONTRACT.md</code>·<code>schemas.py</code>, 2026-10-22): 자체 점검 Python 3.12·3.14 통과, langchain-chroma 필터 8가지 실측, gpt-4o-mini 실제 호출 2회(구조화 출력 strict 파싱 성공)</li>
+      <li><a href="https://claude.ai/artifact/6j8touTrGQpvPgUbFNQH26" target="_blank" rel="noopener">GitHub 협업 가이드</a>: 폴더·브랜치 이름, <code>data/raw/</code>·<code>private/</code> 규칙</li>
+      <li>금융위원회 「5세대 실손보험 출시」 Q&amp;A(2026-05-06) 6·11번</li>
+      <li>보건복지부 「도수치료 급여기준 질의응답」(2026-07) Q2·Q7·Q11·Q14·Q25</li>
+      <li>KB손해보험 실손의료비보장보험 약관 4세대 26.02판·5세대 26.09판(대조용)</li>
+    </ul>
+    <p>쪽 번호와 규칙 숫자는 팀 약관 파일(5세대 26.07, 4세대 26.02·24.01)로 다시 확인해야 해요. 대조에 쓴 파일과 판·보종이 다를 수 있어요. 일정의 작업량은 추정이에요.</p>
+  </footer>
+
+</div>
+
+</body></html>

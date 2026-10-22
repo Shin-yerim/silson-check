@@ -10,5 +10,6 @@
 ## 변경 이력
 | 날짜 | 내용 | PR |
 |---|---|---|
+| 2026-10-22 | 데이터 형식 약속 v0.3(세대 1~5, 입력 정리, 규칙표 54줄, 팀 파일 기준 쪽·판매 기간)과 팀 정답 30문항 v0(eval/gold/)을 올리고, .gitignore에 eval/gold/local/을 더함. 코드 이름 변경 [호환 깨짐] 2건 | [#3](https://github.com/JJW000719/LG-CNS-KG-Project-2/pull/3) |
 | 2026-10-22 | 팀 에이전트 공용 안내(AGENTS.md·CLAUDE.md)를 더하고, .gitignore에 CLAUDE.local.md를 더함 | [#2](https://github.com/JJW000719/LG-CNS-KG-Project-2/pull/2) |
 | 2026-10-22 | 데이터 형식 약속 v0.2와 워크플로 페이지를 올리고, .gitignore에 private/·chroma_db/를 더함 | [#1](https://github.com/JJW000719/LG-CNS-KG-Project-2/pull/1) |

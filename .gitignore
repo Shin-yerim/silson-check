@@ -218,3 +218,8 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# ---- 우리 팀 추가 (GitHub 협업 가이드 7장) ----
+# .env와 .streamlit/secrets.toml은 위 템플릿에 이미 있음
+private/
+chroma_db/

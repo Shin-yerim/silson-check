@@ -225,3 +225,6 @@ private/
 chroma_db/
 # 개인 Claude Code 지시 (팀 규칙은 AGENTS.md)
 CLAUDE.local.md
+
+# 개인 작업용 정답·날것 질문(팀 저장소에 올리지 않음, CONTRACT.md 1장·10장 17번)
+eval/gold/local/

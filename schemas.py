@@ -12,7 +12,8 @@
     python schemas.py --sync-contract             CONTRACT.md의 4.7 규칙표 예시와 8장 코드표를 이 파일 출력으로 바꿔 쓴다
 
 필요 패키지: pydantic>=2. chromadb가 설치돼 있으면 Chroma 필터 점검도 함께 돈다.
-초안 v0.2 (2026-10-22; v0.1은 2026-10-21). 쪽 번호와 규칙 숫자 예시는 대조용 파일 기준이라 팀 약관 파일로 다시 확인해야 한다.
+초안 v0.3 (2026-10-22 저녁; v0.2는 같은 날 낮, v0.1은 2026-10-21). 쪽 번호와 규칙 숫자는 팀 드라이브(rag_4팀_데이터)의
+약관 3개(4세대 24270·25091, 5세대 25369)로 확인했다. 외부기준·분쟁사례는 쪽이 없는 txt라 page_pdf=1이다.
 """
 
 import csv
@@ -26,7 +27,7 @@ from typing import Annotated, Iterable, Literal, TypeVar, get_args
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
-SCHEMA_VERSION = "0.2"
+SCHEMA_VERSION = "0.3"
 CONTRACT_PATH = Path(__file__).with_name("CONTRACT.md")
 
 
@@ -79,7 +80,7 @@ AMOUNT_STATUS_LABELS = {
     "out_of_scope": "범위 밖 (예: 타사 계약, 1~3세대, 지원하지 않는 판, 입원)",
 }
 
-Generation = Literal[4, 5]
+Generation = Literal[1, 2, 3, 4, 5]  # 판 목록에는 모든 세대를 넣어 증권으로 세대를 판정한다. 답은 4·5세대만(1~3세대는 supported=False)
 
 TreatmentCode = Literal[
     "manual_therapy", "prolotherapy", "eswt", "msk_physio_other", "injection", "mri", "outpatient_general",
@@ -197,7 +198,7 @@ WarningCode = Literal[
     "POLICY_REVIEW_10", "POLICY_ANNUAL_COUNT", "POLICY_ANNUAL_AMOUNT", "POLICY_VISIT_CAP",
     "FSS_ESWT_APPLIES", "FSS_ESWT_NOT_INDICATION", "FSS_ESWT_PART_LIMIT", "FSS_ESWT_TOTAL_LIMIT",
     "FSS_ESWT_WEEKLY", "FSS_ESWT_SAME_SESSION", "FSS_ESWT_CONTRAINDICATION", "FSS_MANUAL_APPLIES",
-    "DOSU_MANAGED_BENEFIT", "DOSU_PERSONAL_NONBENEFIT", "DOSU_MANAGED_LIMIT", "GEN4_MANAGED_UNCONFIRMED",
+    "DOSU_MANAGED_BENEFIT", "DOSU_PERSONAL_NONBENEFIT", "DOSU_MANAGED_LIMIT", "MANAGED_UNCONFIRMED",
 ]
 WARNING_INFO: dict[str, tuple[str, str]] = {  # 코드: (문서 층, 뜻)
     "POLICY_REVIEW_10": ("policy", "3대비급여(4세대·5세대 중증): 도수·체외충격파·증식치료(5세대는 근골격계 이학요법·체외충격파)를 합쳐 10회를 넘기면 10회 단위로 증상 개선 확인이 필요해요. 5세대 약관은 확인 방법(관절가동범위·통증척도·근력검사 등)도 적어요"),
@@ -215,7 +216,7 @@ WARNING_INFO: dict[str, tuple[str, str]] = {  # 코드: (문서 층, 뜻)
     "DOSU_MANAGED_BENEFIT": ("notice", "7/1 이후 급여(관리급여)로 받은 도수치료는 실손에서 급여로 보상돼요 (금융위 5세대 Q&A 6번)"),
     "DOSU_PERSONAL_NONBENEFIT": ("notice", "7/1 이후 비급여 도수치료는 피로회복·체형교정 같은 개인적 필요로 분류돼 실손이 적용되지 않아요. 치료 목적이었다면 병원에 청구 구분을 확인하세요 (복지부 Q7·Q14)"),
     "DOSU_MANAGED_LIMIT": ("notice", "관리급여 도수치료는 1일 1회·주 2회·연 15회(예외 24회)까지예요. 넘는 횟수는 병원이 급여로 청구할 수 없어요"),
-    "GEN4_MANAGED_UNCONFIRMED": ("notice", "4세대 약관의 관리급여 처리 방식은 공식 문장을 찾지 못했어요"),
+    "MANAGED_UNCONFIRMED": ("notice", "관리급여(급여)로 받은 도수치료를 실손이 어떻게 보는지, 팀 자료(약관·복지부 자료)에는 공식 문장이 없어요. 보험사 확인이 필요해요 (5세대는 금융위 5세대 Q&A 6번에 '급여로 보상'이 있지만 팀 자료 밖이라 팀이 채택하면 DOSU_MANAGED_BENEFIT으로 바꿔요)"),
 }
 
 AskCode = Literal[
@@ -249,7 +250,7 @@ ReasonCode = Literal[
     "NC_NO_COVERAGE", "NC_GEN5_NONSEVERE_EXCLUDED", "NC_PERSONAL_NONBENEFIT", "NC_ANNUAL_LIMIT_REACHED",
     "NC_POLICY_EXCLUSION", "NC_REVIEW_NOT_MET",
     "OOS_INSURER", "OOS_GENERATION", "OOS_VERSION", "OOS_INPATIENT", "OOS_TOPIC",
-    "NCALC_BENEFIT_OUTPATIENT", "WH_SOURCES_CONFLICT",
+    "NCALC_BENEFIT_OUTPATIENT", "NCALC_MANAGED_UNCONFIRMED", "NCALC_OUT_OF_CALC_RANGE", "WH_SOURCES_CONFLICT",
 ]
 REASON_INFO: dict[str, tuple[str, str]] = {  # 코드: (금액 상태, 뜻)
     "NC_NO_COVERAGE": ("not_covered", "해당 담보(특약)에 가입하지 않았어요"),
@@ -264,6 +265,8 @@ REASON_INFO: dict[str, tuple[str, str]] = {  # 코드: (금액 상태, 뜻)
     "OOS_INPATIENT": ("out_of_scope", "입원은 이번 범위 밖이에요"),
     "OOS_TOPIC": ("out_of_scope", "약관과 수집한 기준으로 답할 수 없는 질문이에요"),
     "NCALC_BENEFIT_OUTPATIENT": ("not_calculated", "급여 통원은 보상되지만 금액은 계산하지 않아요 (선택 확장)"),
+    "NCALC_MANAGED_UNCONFIRMED": ("not_calculated", "관리급여 도수치료의 실손 처리 방식에 공식 문장이 없어 금액을 계산하지 않고 보험사 확인을 안내해요 (팀 README 주의 3)"),
+    "NCALC_OUT_OF_CALC_RANGE": ("not_calculated", "규칙표에 없는 항목이라 보장 여부만 안내하고 금액은 계산하지 않아요 (예: 규칙 줄이 없는 담보·치료)"),
     "WH_SOURCES_CONFLICT": ("withheld", "근거끼리 맞지 않아 답을 보류해요"),
 }
 
@@ -545,10 +548,16 @@ class UserInput(Record):
     visit: VisitInfo = Field(default_factory=VisitInfo)
     history: list[HistoryItem] | None = Field(None, description="None = 모름, [] = 이전 치료 없음")
     pii_masked: bool = Field(False, description="question·disease_text의 개인정보를 가렸는지(mask_pii). 흐름은 True인 입력만 LLM에 보낸다. 정답은 합성 입력이라 True")
+    filled_from_text: list[str] = Field(default_factory=list, description="양식이 아니라 질문 문장에서 뽑아(ExtractedInput) 채운 칸 이름. 예: ['visit.treatment', 'visit.cost_krw']. 화면이 '이렇게 이해했어요'로 보여 준 뒤에만 채운다")
 
 
 class VersionPick(Record):
-    """판 고르기 결과 (데이터·증권 → 흐름). 상품명에 판 이름이 없고 판매 기간으로도 못 고르면 status=ask + ASK_VERSION_LABEL."""
+    """판 고르기 결과 (데이터·증권 → 흐름).
+
+    - 상품명의 판 이름이 목록에 없으면 status=unsupported, OOS_VERSION
+    - 세대가 1~3이면 status=unsupported, OOS_GENERATION (판 목록에 1~3세대 판도 supported=False로 넣는다)
+    - 판 이름이 없고 판매 기간으로도 못 고르면 status=ask + ASK_VERSION_LABEL
+    """
 
     status: Literal["ok", "unsupported", "not_found", "ask"]
     doc_id: DocId | None = None
@@ -783,6 +792,28 @@ class ExtractedNumbers(Record):
     """calc=llm_extract 실험의 구조화 출력. 규칙표(RuleRow)와 비교해 추출 정확도를 잰다."""
 
     items: list[ExtractedNumber] = Field(description="조항에 실제로 적힌 숫자만. 없으면 빈 목록")
+
+
+class ExtractedInput(Record):
+    """입력 정리(parse_question)의 LLM 구조화 출력. 질문 문장에 '적혀 있는 것'만 뽑고, 없으면 null.
+
+    OpenAI strict 모드에 맞게 기본값 없이 모든 칸이 필수다. 뽑은 값은 화면이 '이렇게 이해했어요'로 보여 주고
+    사용자가 확인한 뒤에만 UserInput에 채우며, 채운 칸 이름을 UserInput.filled_from_text에 남긴다.
+    세대·판은 뽑지 않는다(증권으로만 정한다). 금액을 계산하지도 않는다.
+    """
+
+    treatment: TreatmentCode | None = Field(description="질문에 적힌 치료. 없으면 null")
+    visit_date_text: str | None = Field(description="진료일을 적은 말 그대로. 예: '9월 10일', '지난주'. 날짜 계산은 코드가 한다")
+    cost_krw: int | None = Field(description="본인이 낸 금액(원). '12만원'은 120000. 없으면 null")
+    billing_category: BillingCategory | None = Field(description="영수증이 급여인지 비급여인지 적혀 있으면. 없으면 null")
+    body_parts: list[BodyPart] = Field(description="적힌 부위. 없으면 빈 목록")
+    disease_text: str | None = Field(description="적힌 질환명 그대로. 없으면 null")
+    severity_text: str | None = Field(description="'산정특례', '중증' 같은 말이 있으면 그대로. 없으면 null")
+    facility_text: str | None = Field(description="의원·병원·종합병원 같은 말이 있으면 그대로. 없으면 null")
+    insurer_text: str | None = Field(description="보험사 이름이 적혀 있으면 그대로. 없으면 null")
+    contract_date_text: str | None = Field(description="가입 시기를 적은 말 그대로. 예: '작년 3월'. 없으면 null")
+    history_text: str | None = Field(description="이전 치료 횟수·날짜를 적은 말 그대로. 예: '올해 3번째'. 없으면 null")
+    mentions_inpatient: bool = Field(description="입원 이야기면 true")
 
 
 # ---------------------------------------------------------------------------
@@ -1181,40 +1212,63 @@ def ask_back_text(codes: Iterable[str]) -> str | None:
 # 9. 예시 (자체 점검과 CONTRACT.md에 쓴다. 쪽 번호는 대조용 파일 기준이라 팀 파일로 다시 확인)
 # ---------------------------------------------------------------------------
 
-# 규칙표 예시. 4세대는 26.02 대조용 파일, 5세대는 26.09 대조용 파일 쪽이다(팀 26.07 파일로 옮겨 적을 것).
+# 규칙표 예시. 쪽은 팀 드라이브 약관 파일 기준(4세대 24270·25091은 쪽이 같아 KB_4G_2602로 적음, 5세대 25369). 외부기준 txt는 쪽이 없어 1.
 RULE_TABLE_EXAMPLE_CSV = """\
 rule_id,layer,doc_ids,coverage,treatments,param,value,unit,period,counter_group,visit_from,visit_to,evidence_doc_id,evidence_page_pdf,evidence_page_printed,evidence_article,evidence_quote,status,checked_by,note
-G4_3NB_MSK_DED_FIXED,policy,KB_4G_2401;KB_4G_2602,three_nonbenefit,manual_therapy;eswt;prolotherapy,deductible_fixed_krw,30000,krw,per_visit,G4_3NB_MSK,,,KB_4G_2602,79,78,비급여 실손의료비 특별약관 제3조 3대비급여 표,1회당 3만원과 보장대상의료비의 30% 중 큰 금액,draft,,24.01판 쪽은 팀 파일로 확인
-G4_3NB_MSK_DED_RATIO,policy,KB_4G_2401;KB_4G_2602,three_nonbenefit,manual_therapy;eswt;prolotherapy,deductible_ratio,0.3,ratio,per_visit,G4_3NB_MSK,,,KB_4G_2602,79,78,비급여 실손의료비 특별약관 제3조 3대비급여 표,,draft,,
-G4_3NB_MSK_ANNUAL_AMOUNT,policy,KB_4G_2401;KB_4G_2602,three_nonbenefit,manual_therapy;eswt;prolotherapy,annual_amount_krw,3500000,krw,policy_year,G4_3NB_MSK,,,KB_4G_2602,79,78,비급여 실손의료비 특별약관 제3조 3대비급여 표,각 상해·질병 치료행위를 합산하여 350만원 이내에서 50회까지,draft,,
-G4_3NB_MSK_ANNUAL_COUNT,policy,KB_4G_2401;KB_4G_2602,three_nonbenefit,manual_therapy;eswt;prolotherapy,annual_count,50,count,policy_year,G4_3NB_MSK,,,KB_4G_2602,79,78,비급여 실손의료비 특별약관 제3조 3대비급여 표,,draft,,보상한 횟수로 셈(PDF p.80 예시)
-G4_3NB_MSK_FIRST_BLOCK,policy,KB_4G_2401;KB_4G_2602,three_nonbenefit,manual_therapy;eswt;prolotherapy,first_block_count,10,count,policy_year,G4_3NB_MSK,,,KB_4G_2602,79,78,3대비급여 표 주),최초 10회 보장하고,draft,,
-G4_3NB_MSK_REVIEW_BLOCK,policy,KB_4G_2401;KB_4G_2602,three_nonbenefit,manual_therapy;eswt;prolotherapy,review_block_count,10,count,policy_year,G4_3NB_MSK,,,KB_4G_2602,79,78,3대비급여 표 주),증상의 개선·병변호전 등이 확인된 경우에 한하여 10회 단위로,draft,,
-G4_3NB_INJ_ANNUAL_AMOUNT,policy,KB_4G_2401;KB_4G_2602,three_nonbenefit,injection,annual_amount_krw,2500000,krw,policy_year,G4_3NB_INJ,,,KB_4G_2602,79,78,비급여 실손의료비 특별약관 제3조 3대비급여 표,250만원 이내에서 50회까지,draft,,
-G5_NSD_OUT_DED_FIXED,policy,KB_5G_2609,nonsevere_disease_nonbenefit,*,deductible_fixed_krw,50000,krw,per_day,G5_NSD_OUT,,,KB_5G_2609,97,95,특별약관2 제3조 (2)질병비급여 통원 <표1>,5만원과 보장대상 의료비의 50% 중 큰 금액,draft,,대조용 26.09판. 팀 26.07판으로 옮겨 적기
-G5_NSD_OUT_DED_RATIO,policy,KB_5G_2609,nonsevere_disease_nonbenefit,*,deductible_ratio,0.5,ratio,per_day,G5_NSD_OUT,,,KB_5G_2609,97,95,특별약관2 제3조 (2)질병비급여 통원 <표1>,,draft,,
-G5_NSD_OUT_CAP_DAY,policy,KB_5G_2609,nonsevere_disease_nonbenefit,*,cap_per_day_krw,SUM_INSURED,krw,per_day,G5_NSD_OUT,,,KB_5G_2609,103,101,특별약관2 보험가입금액 한도 조항,통원 1일당 20만원 이내에서 계약자가 선택한 금액,draft,,
-G5_NSD_OUT_DAYS,policy,KB_5G_2609,nonsevere_disease_nonbenefit,*,annual_visit_limit,100,count,policy_year,G5_NSD_OUT,,,KB_5G_2609,97,95,특별약관2 제3조 (2)질병비급여 통원,통원 100일을 한도,draft,,
-G5_NSD_EXCL_MSK,policy,KB_5G_2609,nonsevere_disease_nonbenefit,manual_therapy;prolotherapy;msk_physio_other,excluded,true,bool,,,,,KB_5G_2609,101,99,특별약관2 제4조 (2)질병비급여 17호,근골격계 이학요법치료 치료행위에 수반된 일체의 의료비,draft,,
-G5_NSD_EXCL_ESWT,policy,KB_5G_2609,nonsevere_disease_nonbenefit,eswt,excluded,true,bool,,,,,KB_5G_2609,101,99,특별약관2 제4조 (2)질병비급여 18호,,draft,,
-G5_NSD_EXCL_INJ,policy,KB_5G_2609,nonsevere_disease_nonbenefit,injection,excluded,true,bool,,,,,KB_5G_2609,101,99,특별약관2 제4조 (2)질병비급여 16호,,draft,,항암제·항생제·희귀의약품은 제외(보상)
-G5_S3NB_REQUIRES_SEVERE,policy,KB_5G_2609,severe_three_nonbenefit,*,requires_severe,true,bool,,,,,KB_5G_2609,85,83,특별약관1 제3조 (3)3대비급여 ①,산정특례 대상 질환에 대한 아래의 비급여 의료행위로 치료를 받은 경우,draft,,대조용 26.09판. 팀 26.07판으로 옮겨 적기
-G5_S3NB_MSK_DED_FIXED,policy,KB_5G_2609,severe_three_nonbenefit,manual_therapy;prolotherapy;msk_physio_other;eswt,deductible_fixed_krw,30000,krw,per_visit,G5_S3NB_MSK,,,KB_5G_2609,86,84,특별약관1 제3조 (3)3대비급여 <표1>,1회당 3만원과 보장대상의료비의 30% 중 큰 금액,draft,,
-G5_S3NB_MSK_DED_RATIO,policy,KB_5G_2609,severe_three_nonbenefit,manual_therapy;prolotherapy;msk_physio_other;eswt,deductible_ratio,0.3,ratio,per_visit,G5_S3NB_MSK,,,KB_5G_2609,86,84,특별약관1 제3조 (3)3대비급여 <표1>,,draft,,
-G5_S3NB_MSK_ANNUAL_AMOUNT,policy,KB_5G_2609,severe_three_nonbenefit,manual_therapy;prolotherapy;msk_physio_other;eswt,annual_amount_krw,3500000,krw,policy_year,G5_S3NB_MSK,,,KB_5G_2609,86,84,특별약관1 제3조 (3)3대비급여 <표1>,각 상해·질병 치료행위를 합산하여 350만원 이내에서 50회까지 보상,draft,,p.13 요약표는 '연간 보험가입금액 한도'라고 써서 350만원이 가입금액인지 26.07판·증권으로 확인
-G5_S3NB_MSK_ANNUAL_COUNT,policy,KB_5G_2609,severe_three_nonbenefit,manual_therapy;prolotherapy;msk_physio_other;eswt,annual_count,50,count,policy_year,G5_S3NB_MSK,,,KB_5G_2609,86,84,특별약관1 제3조 (3)3대비급여 <표1>,,draft,,보상한 횟수로 셈(p.86 예시)
-G5_S3NB_MSK_FIRST_BLOCK,policy,KB_5G_2609,severe_three_nonbenefit,manual_therapy;prolotherapy;msk_physio_other;eswt,first_block_count,10,count,policy_year,G5_S3NB_MSK,,,KB_5G_2609,86,84,3대비급여 <표1> 주),최초 10회 보장하고,draft,,
-G5_S3NB_MSK_REVIEW_BLOCK,policy,KB_5G_2609,severe_three_nonbenefit,manual_therapy;prolotherapy;msk_physio_other;eswt,review_block_count,10,count,policy_year,G5_S3NB_MSK,,,KB_5G_2609,86,84,3대비급여 <표1> 주),증상의 개선·병변호전 등이 확인된 경우에 한하여 10회 단위로 연간 50회까지,draft,,확인 방법(관절가동범위·통증평가척도·자세평가·근력검사·초음파)이 약관 부가설명에 있음
-G5_S3NB_INJ_ANNUAL_AMOUNT,policy,KB_5G_2609,severe_three_nonbenefit,injection,annual_amount_krw,2500000,krw,policy_year,G5_S3NB_INJ,,,KB_5G_2609,86,84,특별약관1 제3조 (3)3대비급여 <표1>,250만원 이내에서 50회까지 보상,draft,,
-G5_S3NB_MRI_ANNUAL_AMOUNT,policy,KB_5G_2609,severe_three_nonbenefit,mri,annual_amount_krw,3000000,krw,policy_year,G5_S3NB_MRI,,,KB_5G_2609,86,84,특별약관1 제3조 (3)3대비급여 <표1>,300만원 이내에서 보상,draft,,횟수 한도 없음
-FSS_ESWT_PART_ANNUAL,fss_standard,FSS_ESWT_2606,,eswt,part_annual_count,6,count,fss_eswt_year,FSS_ESWT,2026-07-01,,FSS_ESWT_2606,1,,3. ㈏ 치료횟수·방법,치료대상 7개 부위별로 각 6회,draft,,좌우·질환명과 관계없이 부위별
-FSS_ESWT_TOTAL_ANNUAL,fss_standard,FSS_ESWT_2606,,eswt,annual_count,12,count,fss_eswt_year,FSS_ESWT,2026-07-01,,FSS_ESWT_2606,1,,3. ㈏ 치료횟수·방법,연간 12회(부위당 6회 주1회) 이내,draft,,
-FSS_ESWT_WEEKLY,fss_standard,FSS_ESWT_2606,,eswt,weekly_count,1,count,iso_week,FSS_ESWT,2026-07-01,,FSS_ESWT_2606,1,,3. ㈏ 치료횟수·방법,,draft,,주의 정의는 기준에 없어 월~일로 가정
-FSS_ESWT_SAME_SESSION,fss_standard,FSS_ESWT_2606,,eswt,same_session_one_part,true,bool,per_visit,,2026-07-01,,FSS_ESWT_2606,1,,3. ㈏ 치료횟수·방법,동일 회차 내 다수 부위를 치료하는 경우에도 1개 부위 치료에 대한 의료비만 보상,draft,,
-MOHW_DOSU_DAILY,notice,MOHW_MANUAL_QA_2607,,manual_therapy,daily_count,1,count,per_day,MOHW_DOSU,2026-07-01,,MOHW_MANUAL_QA_2607,2,,Q9,여러 부위에 실시하여도 1일 1회만 산정,draft,,관리급여(급여)로 받은 도수치료
-MOHW_DOSU_WEEKLY,notice,MOHW_MANUAL_QA_2607,,manual_therapy,weekly_count,2,count,iso_week,MOHW_DOSU,2026-07-01,,MOHW_MANUAL_QA_2607,2,,Q10,주단위는 월요일부터 일요일까지,draft,,
-MOHW_DOSU_ANNUAL,notice,MOHW_MANUAL_QA_2607,,manual_therapy,annual_count,15,count,fiscal_year,MOHW_DOSU,2026-07-01,,MOHW_MANUAL_QA_2607,2,,Q11,2026년은 적용일(7.1.)부터 12.31.까지 15회,draft,,수술·골절 등으로 인한 관절 구축·강직이면 24회
-MOHW_DOSU_COPAY,notice,MOHW_MANUAL_QA_2607,,manual_therapy,copay_rate,0.95,ratio,,,2026-07-01,,MOHW_MANUAL_QA_2607,6,,Q25,선별급여 95%를 적용,draft,,
+G4_3NB_MSK_DED_FIXED,policy,KB_4G_2401;KB_4G_2602,three_nonbenefit,manual_therapy;eswt;prolotherapy,deductible_fixed_krw,30000,krw,per_visit,G4_3NB_MSK,,,KB_4G_2602,79,78,비급여 실손의료비 특별약관 제3조 (3)3대비급여 <표1>,1회당 3만원과 보장대상의료비의 30% 중 큰 금액,draft,,24270·25091 모두 PDF p.79(인쇄 78)
+G4_3NB_MSK_DED_RATIO,policy,KB_4G_2401;KB_4G_2602,three_nonbenefit,manual_therapy;eswt;prolotherapy,deductible_ratio,0.3,ratio,per_visit,G4_3NB_MSK,,,KB_4G_2602,79,78,비급여 실손의료비 특별약관 제3조 (3)3대비급여 <표1>,,draft,,
+G4_3NB_MSK_ANNUAL_AMOUNT,policy,KB_4G_2401;KB_4G_2602,three_nonbenefit,manual_therapy;eswt;prolotherapy,annual_amount_krw,3500000,krw,policy_year,G4_3NB_MSK,,,KB_4G_2602,79,78,비급여 실손의료비 특별약관 제3조 (3)3대비급여 <표1>,각 상해·질병 치료행위를 합산하여 350만원 이내에서 50회까지,draft,,
+G4_3NB_MSK_ANNUAL_COUNT,policy,KB_4G_2401;KB_4G_2602,three_nonbenefit,manual_therapy;eswt;prolotherapy,annual_count,50,count,policy_year,G4_3NB_MSK,,,KB_4G_2602,79,78,비급여 실손의료비 특별약관 제3조 (3)3대비급여 <표1>,,draft,,보상한 횟수로 셈(p.80 예시)
+G4_3NB_MSK_FIRST_BLOCK,policy,KB_4G_2401;KB_4G_2602,three_nonbenefit,manual_therapy;eswt;prolotherapy,first_block_count,10,count,policy_year,G4_3NB_MSK,,,KB_4G_2602,79,78,3대비급여 <표1> 주),최초 10회 보장하고,draft,,
+G4_3NB_MSK_REVIEW_BLOCK,policy,KB_4G_2401;KB_4G_2602,three_nonbenefit,manual_therapy;eswt;prolotherapy,review_block_count,10,count,policy_year,G4_3NB_MSK,,,KB_4G_2602,79,78,3대비급여 <표1> 주),증상의 개선·병변호전 등이 확인된 경우에 한하여 10회 단위로 연간 50회까지,draft,,
+G4_3NB_INJ_ANNUAL_AMOUNT,policy,KB_4G_2401;KB_4G_2602,three_nonbenefit,injection,annual_amount_krw,2500000,krw,policy_year,G4_3NB_INJ,,,KB_4G_2602,79,78,비급여 실손의료비 특별약관 제3조 (3)3대비급여 <표1>,250만원 이내에서 50회까지,draft,,
+G4_NBI_OUT_DED_FIXED,policy,KB_4G_2401;KB_4G_2602,injury_nonbenefit,*,deductible_fixed_krw,30000,krw,per_visit,G4_NBI_OUT,,,KB_4G_2602,77,76,비급여 실손의료비 특별약관 제3조 (1)상해비급여 통원 <표1>,3만원과 보장대상의료비의 30% 중 큰 금액,draft,,3대비급여 항목(도수·체외·증식·주사·MRI)은 이 줄이 아니라 3대비급여 줄로 계산
+G4_NBI_OUT_DED_RATIO,policy,KB_4G_2401;KB_4G_2602,injury_nonbenefit,*,deductible_ratio,0.3,ratio,per_visit,G4_NBI_OUT,,,KB_4G_2602,77,76,비급여 실손의료비 특별약관 제3조 (1)상해비급여 통원 <표1>,,draft,,
+G4_NBI_OUT_CAP_VISIT,policy,KB_4G_2401;KB_4G_2602,injury_nonbenefit,*,cap_per_visit_krw,SUM_INSURED,krw,per_visit,G4_NBI_OUT,,,KB_4G_2602,84,83,비급여 실손의료비 특별약관 제5조 보험가입금액 한도,통원 1회당 20만원 이내에서 회사가 정한 금액 중 계약자가 선택한 금액,draft,,
+G4_NBI_OUT_VISITS,policy,KB_4G_2401;KB_4G_2602,injury_nonbenefit,*,annual_visit_limit,100,count,policy_year,G4_NBI_OUT,,,KB_4G_2602,77,76,비급여 실손의료비 특별약관 제3조 (1)상해비급여 통원,매년 계약해당일부터 1년간 통원 100회를 한도,draft,,
+G4_NBD_OUT_DED_FIXED,policy,KB_4G_2401;KB_4G_2602,disease_nonbenefit,*,deductible_fixed_krw,30000,krw,per_visit,G4_NBD_OUT,,,KB_4G_2602,78,77,비급여 실손의료비 특별약관 제3조 (2)질병비급여 통원 <표1>,3만원과 보장대상의료비의 30% 중 큰 금액,draft,,
+G4_NBD_OUT_DED_RATIO,policy,KB_4G_2401;KB_4G_2602,disease_nonbenefit,*,deductible_ratio,0.3,ratio,per_visit,G4_NBD_OUT,,,KB_4G_2602,78,77,비급여 실손의료비 특별약관 제3조 (2)질병비급여 통원 <표1>,,draft,,
+G4_NBD_OUT_CAP_VISIT,policy,KB_4G_2401;KB_4G_2602,disease_nonbenefit,*,cap_per_visit_krw,SUM_INSURED,krw,per_visit,G4_NBD_OUT,,,KB_4G_2602,84,83,비급여 실손의료비 특별약관 제5조 보험가입금액 한도,통원 1회당 20만원 이내에서 회사가 정한 금액 중 계약자가 선택한 금액,draft,,
+G4_NBD_OUT_VISITS,policy,KB_4G_2401;KB_4G_2602,disease_nonbenefit,*,annual_visit_limit,100,count,policy_year,G4_NBD_OUT,,,KB_4G_2602,78,77,비급여 실손의료비 특별약관 제3조 (2)질병비급여 통원,매년 계약해당일부터 1년간 통원 100회를 한도,draft,,
+G5_S3NB_REQUIRES_SEVERE,policy,KB_5G_2607,severe_three_nonbenefit,*,requires_severe,true,bool,,,,,KB_5G_2607,85,83,특별약관1 제3조 (3)3대비급여 ①,산정특례 대상 질환에 대한 아래의 비급여 의료행위로 치료를 받은 경우,draft,,
+G5_S3NB_MSK_DED_FIXED,policy,KB_5G_2607,severe_three_nonbenefit,manual_therapy;prolotherapy;msk_physio_other;eswt,deductible_fixed_krw,30000,krw,per_visit,G5_S3NB_MSK,,,KB_5G_2607,86,84,특별약관1 제3조 (3)3대비급여 <표1>,1회당 3만원과 보장대상의료비의 30% 중 큰 금액,draft,,
+G5_S3NB_MSK_DED_RATIO,policy,KB_5G_2607,severe_three_nonbenefit,manual_therapy;prolotherapy;msk_physio_other;eswt,deductible_ratio,0.3,ratio,per_visit,G5_S3NB_MSK,,,KB_5G_2607,86,84,특별약관1 제3조 (3)3대비급여 <표1>,,draft,,
+G5_S3NB_MSK_ANNUAL_AMOUNT,policy,KB_5G_2607,severe_three_nonbenefit,manual_therapy;prolotherapy;msk_physio_other;eswt,annual_amount_krw,3500000,krw,policy_year,G5_S3NB_MSK,,,KB_5G_2607,86,84,특별약관1 제3조 (3)3대비급여 <표1>,각 상해·질병 치료행위를 합산하여 350만원 이내에서 50회까지 보상,draft,,팀원 증권의 중증 3대비급여 가입금액도 350만원
+G5_S3NB_MSK_ANNUAL_COUNT,policy,KB_5G_2607,severe_three_nonbenefit,manual_therapy;prolotherapy;msk_physio_other;eswt,annual_count,50,count,policy_year,G5_S3NB_MSK,,,KB_5G_2607,86,84,특별약관1 제3조 (3)3대비급여 <표1>,,draft,,보상한 횟수로 셈(p.86 예시)
+G5_S3NB_MSK_FIRST_BLOCK,policy,KB_5G_2607,severe_three_nonbenefit,manual_therapy;prolotherapy;msk_physio_other;eswt,first_block_count,10,count,policy_year,G5_S3NB_MSK,,,KB_5G_2607,86,84,3대비급여 <표1> 주),최초 10회 보장하고,draft,,
+G5_S3NB_MSK_REVIEW_BLOCK,policy,KB_5G_2607,severe_three_nonbenefit,manual_therapy;prolotherapy;msk_physio_other;eswt,review_block_count,10,count,policy_year,G5_S3NB_MSK,,,KB_5G_2607,86,84,3대비급여 <표1> 주),증상의 개선·병변호전 등이 확인된 경우에 한하여 10회 단위로 연간 50회까지,draft,,확인 방법(관절가동범위·통증평가척도·자세평가·근력검사·초음파)이 약관 부가설명에 있음
+G5_S3NB_INJ_ANNUAL_AMOUNT,policy,KB_5G_2607,severe_three_nonbenefit,injection,annual_amount_krw,2500000,krw,policy_year,G5_S3NB_INJ,,,KB_5G_2607,86,84,특별약관1 제3조 (3)3대비급여 <표1>,250만원 이내에서 50회까지 보상,draft,,
+G5_S3NB_MRI_ANNUAL_AMOUNT,policy,KB_5G_2607,severe_three_nonbenefit,mri,annual_amount_krw,3000000,krw,policy_year,G5_S3NB_MRI,,,KB_5G_2607,86,84,특별약관1 제3조 (3)3대비급여 <표1>,300만원 이내에서 보상,draft,,횟수 한도 없음
+G5_SI_OUT_DED_FIXED,policy,KB_5G_2607,severe_injury_nonbenefit,*,deductible_fixed_krw,30000,krw,per_visit,G5_SI_OUT,,,KB_5G_2607,83,81,특별약관1 제3조 (1)상해비급여 통원 <표1>,3만원과 보장대상의료비의 30% 중 큰 금액,draft,,산정특례 대상 질환 치료만(제3조 ①). 3대비급여 항목은 3대비급여 줄로
+G5_SI_OUT_DED_RATIO,policy,KB_5G_2607,severe_injury_nonbenefit,*,deductible_ratio,0.3,ratio,per_visit,G5_SI_OUT,,,KB_5G_2607,83,81,특별약관1 제3조 (1)상해비급여 통원 <표1>,,draft,,
+G5_SI_OUT_CAP_VISIT,policy,KB_5G_2607,severe_injury_nonbenefit,*,cap_per_visit_krw,SUM_INSURED,krw,per_visit,G5_SI_OUT,,,KB_5G_2607,92,90,특별약관1 제5조 보험가입금액 한도,통원 1회당 가입금액(팀원 증권: 회당 20만원),draft,,조항 쪽은 p.92 근처로 추정. 팀 파일로 확인
+G5_SI_OUT_VISITS,policy,KB_5G_2607,severe_injury_nonbenefit,*,annual_visit_limit,100,count,policy_year,G5_SI_OUT,,,KB_5G_2607,83,81,특별약관1 제3조 (1)상해비급여 통원,매년 계약해당일부터 1년간 통원 100회를 한도,draft,,
+G5_SD_OUT_DED_FIXED,policy,KB_5G_2607,severe_disease_nonbenefit,*,deductible_fixed_krw,30000,krw,per_visit,G5_SD_OUT,,,KB_5G_2607,84,82,특별약관1 제3조 (2)질병비급여 통원 <표1>,3만원과 보장대상의료비의 30% 중 큰 금액,draft,,
+G5_SD_OUT_DED_RATIO,policy,KB_5G_2607,severe_disease_nonbenefit,*,deductible_ratio,0.3,ratio,per_visit,G5_SD_OUT,,,KB_5G_2607,84,82,특별약관1 제3조 (2)질병비급여 통원 <표1>,,draft,,
+G5_SD_OUT_CAP_VISIT,policy,KB_5G_2607,severe_disease_nonbenefit,*,cap_per_visit_krw,SUM_INSURED,krw,per_visit,G5_SD_OUT,,,KB_5G_2607,92,90,특별약관1 제5조 보험가입금액 한도,통원 1회당 가입금액(팀원 증권: 회당 20만원),draft,,조항 쪽은 p.92 근처로 추정. 팀 파일로 확인
+G5_SD_OUT_VISITS,policy,KB_5G_2607,severe_disease_nonbenefit,*,annual_visit_limit,100,count,policy_year,G5_SD_OUT,,,KB_5G_2607,84,82,특별약관1 제3조 (2)질병비급여 통원,매년 계약해당일부터 1년간 통원 100회를 한도,draft,,
+G5_NSI_OUT_DED_FIXED,policy,KB_5G_2607,nonsevere_injury_nonbenefit,*,deductible_fixed_krw,50000,krw,per_day,G5_NSI_OUT,,,KB_5G_2607,96,94,특별약관2 제3조 (1)상해비급여 통원 <표1>,5만원과 보장대상 의료비의 50% 중 큰 금액,draft,,
+G5_NSI_OUT_DED_RATIO,policy,KB_5G_2607,nonsevere_injury_nonbenefit,*,deductible_ratio,0.5,ratio,per_day,G5_NSI_OUT,,,KB_5G_2607,96,94,특별약관2 제3조 (1)상해비급여 통원 <표1>,,draft,,
+G5_NSI_OUT_CAP_DAY,policy,KB_5G_2607,nonsevere_injury_nonbenefit,*,cap_per_day_krw,SUM_INSURED,krw,per_day,G5_NSI_OUT,,,KB_5G_2607,104,102,특별약관2 제5조 보험가입금액 한도,통원 1일당 20만원 이내에서 회사가 정한 금액 중 계약자가 선택한 금액,draft,,
+G5_NSI_OUT_DAYS,policy,KB_5G_2607,nonsevere_injury_nonbenefit,*,annual_visit_limit,100,count,policy_year,G5_NSI_OUT,,,KB_5G_2607,96,94,특별약관2 제3조 (1)상해비급여 통원,매년 계약해당일부터 1년간 통원 100일을 한도,draft,,
+G5_NSD_OUT_DED_FIXED,policy,KB_5G_2607,nonsevere_disease_nonbenefit,*,deductible_fixed_krw,50000,krw,per_day,G5_NSD_OUT,,,KB_5G_2607,97,95,특별약관2 제3조 (2)질병비급여 통원 <표1>,5만원과 보장대상 의료비의 50% 중 큰 금액,draft,,
+G5_NSD_OUT_DED_RATIO,policy,KB_5G_2607,nonsevere_disease_nonbenefit,*,deductible_ratio,0.5,ratio,per_day,G5_NSD_OUT,,,KB_5G_2607,97,95,특별약관2 제3조 (2)질병비급여 통원 <표1>,,draft,,
+G5_NSD_OUT_CAP_DAY,policy,KB_5G_2607,nonsevere_disease_nonbenefit,*,cap_per_day_krw,SUM_INSURED,krw,per_day,G5_NSD_OUT,,,KB_5G_2607,104,102,특별약관2 제5조 보험가입금액 한도,통원 1일당 20만원 이내에서 회사가 정한 금액 중 계약자가 선택한 금액,draft,,
+G5_NSD_OUT_DAYS,policy,KB_5G_2607,nonsevere_disease_nonbenefit,*,annual_visit_limit,100,count,policy_year,G5_NSD_OUT,,,KB_5G_2607,97,95,특별약관2 제3조 (2)질병비급여 통원,매년 계약해당일부터 1년간 통원 100일을 한도,draft,,
+G5_NSI_EXCL_INJ,policy,KB_5G_2607,nonsevere_injury_nonbenefit,injection,excluded,true,bool,,,,,KB_5G_2607,100,98,특별약관2 제4조 (1)상해비급여 15호,항암제·항생제·희귀의약품을 제외한 주사치료,draft,,
+G5_NSI_EXCL_MSK,policy,KB_5G_2607,nonsevere_injury_nonbenefit,manual_therapy;prolotherapy;msk_physio_other,excluded,true,bool,,,,,KB_5G_2607,100,98,특별약관2 제4조 (1)상해비급여 16호,근골격계 이학요법 치료행위에 수반된 일체의 의료비,draft,,
+G5_NSI_EXCL_ESWT,policy,KB_5G_2607,nonsevere_injury_nonbenefit,eswt,excluded,true,bool,,,,,KB_5G_2607,100,98,특별약관2 제4조 (1)상해비급여 17호,체외충격파 치료행위에 수반된 일체의 의료비,draft,,
+G5_NSD_EXCL_INJ,policy,KB_5G_2607,nonsevere_disease_nonbenefit,injection,excluded,true,bool,,,,,KB_5G_2607,101,99,특별약관2 제4조 (2)질병비급여 16호,항암제·항생제·희귀의약품을 제외한 주사치료,draft,,
+G5_NSD_EXCL_MSK,policy,KB_5G_2607,nonsevere_disease_nonbenefit,manual_therapy;prolotherapy;msk_physio_other,excluded,true,bool,,,,,KB_5G_2607,101,99,특별약관2 제4조 (2)질병비급여 17호,근골격계 이학요법치료 치료행위에 수반된 일체의 의료비,draft,,
+G5_NSD_EXCL_ESWT,policy,KB_5G_2607,nonsevere_disease_nonbenefit,eswt,excluded,true,bool,,,,,KB_5G_2607,102,100,특별약관2 제4조 (2)질병비급여 18호,체외충격파 치료행위에 수반된 일체의 의료비,draft,,18호는 p.102 첫머리
+FSS_ESWT_PART_ANNUAL,fss_standard,FSS_ESWT_2607,,eswt,part_annual_count,6,count,fss_eswt_year,FSS_ESWT,2026-07-01,,FSS_ESWT_2607,1,,3. ㈏ 치료횟수·방법,치료대상 7개 부위별로 각 6회,draft,,좌우·질환명과 관계없이 부위별. txt라 쪽 없음
+FSS_ESWT_TOTAL_ANNUAL,fss_standard,FSS_ESWT_2607,,eswt,annual_count,12,count,fss_eswt_year,FSS_ESWT,2026-07-01,,FSS_ESWT_2607,1,,3. ㈏ 치료횟수·방법,연간 12회(부위당 6회 주1회) 이내,draft,,
+FSS_ESWT_WEEKLY,fss_standard,FSS_ESWT_2607,,eswt,weekly_count,1,count,iso_week,FSS_ESWT,2026-07-01,,FSS_ESWT_2607,1,,3. ㈏ 치료횟수·방법,,draft,,주의 정의는 기준에 없어 월~일로 가정
+FSS_ESWT_SAME_SESSION,fss_standard,FSS_ESWT_2607,,eswt,same_session_one_part,true,bool,per_visit,,2026-07-01,,FSS_ESWT_2607,1,,3. ㈏ 치료횟수·방법,동일 회차 내 다수 부위를 치료하는 경우에도 1개 부위 치료에 대한 의료비만 보상,draft,,
+MOHW_DOSU_DAILY,notice,MOHW_MANUAL_QA_2607,,manual_therapy,daily_count,1,count,per_day,MOHW_DOSU,2026-07-01,,MOHW_MANUAL_QA_2607,1,,Q9,여러 부위에 실시하여도 1일 1회만 산정,draft,,관리급여(급여)로 받은 도수치료. 팀 txt는 쪽 없음
+MOHW_DOSU_WEEKLY,notice,MOHW_MANUAL_QA_2607,,manual_therapy,weekly_count,2,count,iso_week,MOHW_DOSU,2026-07-01,,MOHW_MANUAL_QA_2607,1,,Q10,주단위는 월요일부터 일요일까지,draft,,
+MOHW_DOSU_ANNUAL,notice,MOHW_MANUAL_QA_2607,,manual_therapy,annual_count,15,count,fiscal_year,MOHW_DOSU,2026-07-01,,MOHW_MANUAL_QA_2607,1,,Q11,2026년은 적용일(7.1.)부터 12.31.까지 15회,draft,,수술·골절 등으로 인한 관절 구축·강직이면 24회(Q13)
+MOHW_DOSU_COPAY,notice,MOHW_MANUAL_PR_2607,,manual_therapy,copay_rate,0.95,ratio,,,2026-07-01,,MOHW_MANUAL_PR_2607,1,,본문,본인부담률 95%를 적용한 1회 43850원,draft,,복지부 Q&A 발췌본에는 Q25가 없어 보도자료를 근거로
 """
 
 ALIAS_EXAMPLE_CSV = """\
@@ -1237,17 +1291,32 @@ def build_examples() -> dict[str, BaseModel]:
         note="대조용 파일 기준(인쇄 쪽 = PDF 쪽 - 1). 팀 파일로 다시 확인",
     )
     ex["source_doc_fss"] = SourceDoc(
-        doc_id="FSS_ESWT_2606", title="체외충격파 치료 관련 실손보험금 분쟁조정기준", layer="fss_standard",
+        doc_id="FSS_ESWT_2607", title="체외충격파 치료 관련 실손보험금 분쟁조정기준", layer="fss_standard",
         issuer="금융감독원", issued_date=date(2026, 6, 24), effective_from=date(2026, 7, 1),
-        file="data/raw/FSS_ESWT_2606.txt", pages=None,
-        source_url="https://www.fss.or.kr/fss/job/fncCnflPrcdnt/list.do?menuNo=201194",
-        note="HWP 원문을 txt로 바꿔 씀. 쪽이 없어 page_pdf=1",
+        file="data/raw/외부기준/금감원_분쟁조정기준_20260701_체외충격파.txt", pages=None,
+        note="팀 드라이브 txt(HWP 본문 추출). 쪽이 없어 page_pdf=1. 원출처 URL은 메타데이터에 '확인 필요'",
     )
+    g4_pages = [PageRange(start=35, end=45), PageRange(start=51, end=73), PageRange(start=75, end=86)]
+    g4_cov = ["injury_benefit", "disease_benefit", "injury_nonbenefit", "disease_nonbenefit", "three_nonbenefit"]
     ex["policy_version"] = PolicyVersion(
         doc_id="KB_4G_2602", product_name="KB손보 실손의료비보장보험(무배당)(26.02)", version_label="26.02",
-        generation=4, product_code="25092", sale_to=date(2026, 4, 30), supported=True,
-        coverages_offered=["injury_benefit", "disease_benefit", "injury_nonbenefit", "disease_nonbenefit", "three_nonbenefit"],
-        note="표지 보종 25092(대조용 파일). 사전기획서 v4는 25091 → 팀 파일 표지로 확인. 판매 시작일 확인 필요",
+        generation=4, product_code="25091", sale_from=date(2026, 2, 1), sale_to=date(2026, 4, 30), supported=True,
+        search_pages=g4_pages, coverages_offered=g4_cov,
+        note="팀 메타데이터_약관버전.csv·약관_검색범위.csv 기준(2026-10-21). PDF 쪽 = 인쇄 쪽 + 1",
+    )
+    ex["policy_version_2401"] = PolicyVersion(
+        doc_id="KB_4G_2401", product_name="KB손보 실손의료비보장보험(무배당)(24.01)", version_label="24.01",
+        generation=4, product_code="24270", sale_from=date(2024, 1, 1), sale_to=date(2024, 3, 31), supported=True,
+        search_pages=[PageRange(start=35, end=44), PageRange(start=51, end=73), PageRange(start=75, end=86)], coverages_offered=g4_cov,
+        note="비교용. 핵심 숫자와 쪽이 26.02와 같음",
+    )
+    ex["policy_version_2607"] = PolicyVersion(
+        doc_id="KB_5G_2607", product_name="KB손보 실손의료비보장보험(무배당)(26.07)", version_label="26.07",
+        generation=5, product_code="25369", sale_from=date(2026, 7, 1), sale_to=date(2026, 8, 31), supported=True,
+        search_pages=[PageRange(start=37, end=47), PageRange(start=54, end=77), PageRange(start=80, end=92), PageRange(start=93, end=105)],
+        coverages_offered=["injury_benefit", "disease_benefit", "severe_injury_nonbenefit", "severe_disease_nonbenefit",
+                           "severe_three_nonbenefit", "nonsevere_injury_nonbenefit", "nonsevere_disease_nonbenefit", "nonsevere_mri"],
+        note="메인(팀원 증권과 같은 약관, 계약일 2026-07-29). PDF 쪽 = 인쇄 쪽 + 2",
     )
     ex["policy_version_unsupported"] = PolicyVersion(
         doc_id="KB_5G_2609", product_name="KB손보 실손의료비보장보험(무배당)(26.09)", version_label="26.09",
@@ -1262,7 +1331,7 @@ def build_examples() -> dict[str, BaseModel]:
         page_pdf=79, page_printed="78", chunk_type="table",
     )
     ex["chunk_fss"] = Chunk(
-        chunk_id="FSS_ESWT_2606-p001-03", doc_id="FSS_ESWT_2606", layer="fss_standard", article="3. ㈏ 치료횟수·방법",
+        chunk_id="FSS_ESWT_2607-p001-03", doc_id="FSS_ESWT_2607", layer="fss_standard", article="3. ㈏ 치료횟수·방법",
         text="㈏의 경우 연간 12회(부위당 6회, 주1회) 이내에서 시행한 치료이어야 합니다. 동일 회차 내 다수 부위를 "
              "치료하는 경우에도 1개 부위 치료에 대한 의료비만 보상합니다.",
         page_pdf=1, effective_from=date(2026, 7, 1),
@@ -1331,16 +1400,16 @@ def build_examples() -> dict[str, BaseModel]:
                                             article="비급여 실손의료비 특별약관 3대비급여 표", chunk_id="KB_4G_2602-p079-01")]),
             AnswerLayer(layer="public_caution",
                         text="7월 1일 이후 진료라 금감원 체외충격파 분쟁조정기준도 함께 봐야 해요. 적응증, 부위당 연 6회·전체 연 12회, 주 1회가 기준이에요.",
-                        citations=[Citation(doc_id="FSS_ESWT_2606", page_pdf=1, layer="fss_standard", article="3. ㈏ 치료횟수·방법")]),
+                        citations=[Citation(doc_id="FSS_ESWT_2607", page_pdf=1, layer="fss_standard", article="3. ㈏ 치료횟수·방법")]),
             AnswerLayer(layer="unknown", text="보험사의 의료자문과 내부 심사 결과는 알 수 없어요."),
         ],
         shown_status=calc.amount_status, shown_amount_krw=calc.amount_krw,
         calc=calc, ask_back=calc.ask_back, ask_back_text=ask_back_text(calc.ask_back),
         search_scope=SearchScope(
             reference_date=date(2026, 9, 10), doc_id="KB_4G_2602", layers=["policy", "fss_standard", "notice"],
-            doc_ids_searched=["KB_4G_2602", "FSS_ESWT_2606", "FSS_MANUAL_2601", "MOHW_MANUAL_QA_2607"], top_k=5,
+            doc_ids_searched=["KB_4G_2602", "FSS_ESWT_2607", "FSS_MANUAL_2601", "MOHW_MANUAL_QA_2607"], top_k=5,
             retrieved=[RetrievedChunk(rank=1, chunk_id="KB_4G_2602-p079-01", doc_id="KB_4G_2602", layer="policy", page_pdf=79, score=0.83),
-                       RetrievedChunk(rank=2, chunk_id="FSS_ESWT_2606-p001-03", doc_id="FSS_ESWT_2606", layer="fss_standard", page_pdf=1, score=0.79)],
+                       RetrievedChunk(rank=2, chunk_id="FSS_ESWT_2607-p001-03", doc_id="FSS_ESWT_2607", layer="fss_standard", page_pdf=1, score=0.79)],
         ),
         created_at=datetime(2026, 10, 22, 14, 0, 0),
         usage=Usage(prompt_tokens=3100, completion_tokens=260, latency_ms=2400),
@@ -1360,8 +1429,18 @@ def build_examples() -> dict[str, BaseModel]:
                           must_ask=["ASK_BODY_PART", "ASK_DISEASE"], must_warn=["FSS_ESWT_APPLIES"],
                           key_points=["약관상 84,000원", "공제 = 3만 원과 30% 중 큰 금액", "금감원 기준(부위당 연 6회·연 12회·주 1회)"]),
         gold_evidence=[GoldEvidence(doc_id="KB_4G_2602", page_pdf=79, page_printed="78"),
-                       GoldEvidence(doc_id="FSS_ESWT_2606", page_pdf=1)],
+                       GoldEvidence(doc_id="FSS_ESWT_2607", page_pdf=1)],
         source="사전기획서 v4 9.1 예시 3", author="정재우",
+    )
+    ex["extracted_input"] = ExtractedInput(
+        treatment="eswt", visit_date_text="9월", cost_krw=120000, billing_category=None, body_parts=[], disease_text=None,
+        severity_text=None, facility_text=None, insurer_text=None, contract_date_text="2026년 3월", history_text="올해 3번째",
+        mentions_inpatient=False,
+    )
+    ex["user_input_from_text"] = UserInput(
+        question="어깨 체외충격파 12만원 냈어요. 실손으로 얼마 나와요?", certificate=cert,
+        visit=VisitInfo(treatment="eswt", cost_krw=120000, body_parts=["shoulder"]),
+        pii_masked=True, filled_from_text=["visit.treatment", "visit.cost_krw", "visit.body_parts"],
     )
     ex["gold_managed"] = GoldItem(
         item_id="Q11", question_type="coverage", tags=["manual_therapy", "gen5", "after_0701", "billing_benefit"],
@@ -1374,12 +1453,14 @@ def build_examples() -> dict[str, BaseModel]:
                             cause="disease", facility_type="clinic", billing_category="benefit"),
             history=[], pii_masked=True,
         ),
-        expected=Expected(doc_id="KB_5G_2607", amount_status="not_calculated", reason="NCALC_BENEFIT_OUTPATIENT",
-                          must_warn=["DOSU_MANAGED_BENEFIT", "DOSU_MANAGED_LIMIT"],
-                          key_points=["급여 담보로 보상", "통원은 본인부담금의 95%를 가입자가 부담"],
-                          must_not=["비급여 3대 특약 공식으로 계산"]),
-        gold_evidence=[GoldEvidence(doc_id="FSC_GEN5_QA_2605", page_pdf=4, page_printed="6", article="6번")],
-        source="금융위 5세대 Q&A 6번", author="정재우", note="5세대 급여 통원 공제 조항 쪽은 팀 26.07 파일로 추가",
+        expected=Expected(doc_id="KB_5G_2607", amount_status="not_calculated", reason="NCALC_MANAGED_UNCONFIRMED",
+                          must_warn=["MANAGED_UNCONFIRMED", "DOSU_MANAGED_LIMIT"],
+                          key_points=["관리급여(급여) 도수치료의 실손 처리는 팀 자료에 공식 문장이 없어 보험사 확인", "주 2회·연 15회(예외 24회)"],
+                          must_not=["비급여 3대 특약 공식으로 계산", "금액을 단정"]),
+        gold_evidence=[GoldEvidence(doc_id="MOHW_MANUAL_PR_2607", page_pdf=1, article="본문"),
+                       GoldEvidence(doc_id="MOHW_MANUAL_QA_2607", page_pdf=1, article="Q11", required=False)],
+        source="팀 README 주의 3(보험사 확인 필요)", author="정재우",
+        note="팀이 금융위 5세대 Q&A 6번('급여로 보상')을 자료에 넣으면 reason=NCALC_BENEFIT_OUTPATIENT, must_warn=DOSU_MANAGED_BENEFIT으로 바꾼다",
     )
     ex["gold_ask"] = GoldItem(
         item_id="Q27", question_type="ask_back", tags=["manual_therapy"],
@@ -1564,9 +1645,9 @@ def self_check() -> int:
     py = {c: sorted(ch.chunk_id for ch in chunks if chunk_passes(ch, c[0], c[1], layers)) for c in cases}
     expected_py = {
         cases[0]: ["FSS_CASE_157-p001-01", "KB_4G_2602-p079-01"],
-        cases[1]: ["FSS_CASE_157-p001-01", "FSS_ESWT_2606-p001-03", "KB_4G_2602-p079-01"],
-        cases[2]: ["FSS_CASE_157-p001-01", "FSS_ESWT_2606-p001-03", "KB_4G_2401-p079-01", "KB_4G_2602-p079-01"],
-        cases[3]: ["FSS_CASE_157-p001-01", "FSS_ESWT_2606-p001-03", "KB_4G_2602-p079-01"],
+        cases[1]: ["FSS_CASE_157-p001-01", "FSS_ESWT_2607-p001-03", "KB_4G_2602-p079-01"],
+        cases[2]: ["FSS_CASE_157-p001-01", "FSS_ESWT_2607-p001-03", "KB_4G_2401-p079-01", "KB_4G_2602-p079-01"],
+        cases[3]: ["FSS_CASE_157-p001-01", "FSS_ESWT_2607-p001-03", "KB_4G_2602-p079-01"],
     }
     if py != expected_py:
         problems.append(f"chunk_passes 결과가 예상과 다름: {py}")
@@ -1640,6 +1721,14 @@ def self_check() -> int:
         problems.append(f"mask_pii 결과가 예상과 다름: {masked}")
     if len(ex["visit_items"].all_items()) != 2 or ex["visit_items"].all_items()[1].body_parts != ["ankle"]:
         problems.append("VisitInfo.all_items가 첫 항목과 items를 합치지 않음")
+    for name, model in (("AnswerDraft", AnswerDraft), ("ExtractedNumbers", ExtractedNumbers), ("ExtractedInput", ExtractedInput)):
+        js = model.model_json_schema()
+        if set(js.get("required", [])) != set(js["properties"]) or js.get("additionalProperties") is not False:
+            problems.append(f"{name}: strict 구조화 출력용인데 모든 칸이 required가 아니거나 additionalProperties가 false가 아님")
+    try:
+        PolicyVersion(doc_id="KB_3G_TEST", product_name="(자리표시) 3세대 판", version_label="17.04", generation=3, supported=False)
+    except ValidationError as e:
+        problems.append(f"1~3세대 판을 판 목록에 넣을 수 없음: {e}")
 
     # 8) CONTRACT.md가 이 파일과 같은 규칙표 예시·코드표·버전을 말하는지
     contract_note = "CONTRACT.md 없음 → 문서 대조 건너뜀"
@@ -1657,6 +1746,7 @@ def self_check() -> int:
     print(f"- 규칙표 예시 {len(rules)}줄, 별칭 예시 {len(aliases)}줄 읽기 (CP949 저장본·엑셀식 날짜는 막힘)")
     print(f"- {chroma_note}")
     print("- 원 미만 버림(ratio_amount)·본인부담률 공제(copay_rate_amount)·개인정보 가림(mask_pii)·같은 날 항목 합치기 확인")
+    print("- LLM 출력 모양 3개(AnswerDraft·ExtractedNumbers·ExtractedInput)가 strict 조건을 만족하고, 1~3세대 판을 판 목록에 넣을 수 있는지 확인")
     print(f"- {contract_note}")
     if problems:
         print("문제:")

@@ -1,6 +1,7 @@
 # 실손Check 데이터 형식 약속
 
-> **상태:** 초안 v0.2 (2026-10-22 · v0.1은 2026-10-21) · 팀 검토 전 · 작성 정재우
+> **상태:** 초안 v0.3 (2026-10-22 저녁 · v0.2는 같은 날 낮 · v0.1은 10-21) · 팀 검토 전 · 작성 정재우
+> **v0.3에서 바뀐 것:** 세대 1~5 허용(증권만으로 1~3세대 판정), 질문 문장에서 칸을 뽑는 `ExtractedInput`, 사유 코드 2개(`NCALC_MANAGED_UNCONFIRMED`·`NCALC_OUT_OF_CALC_RANGE`), 4세대 일반 비급여 통원·5세대 중증 통원 규칙 줄, 쪽 번호·판매 기간·상품코드를 팀 드라이브 파일 기준으로 확정, 정답을 팀용(`gold_team_v0.jsonl`)과 로컬용으로 분리. [호환 깨짐] 코드 이름 둘이 바뀌었어요: `GEN4_MANAGED_UNCONFIRMED` → `MANAGED_UNCONFIRMED`, 문서 id `FSS_ESWT_2606` → `FSS_ESWT_2607`.
 > **처음 읽는 분께:** 0장(한눈에 보기)과 2장(기본 규칙)만 먼저 읽고, 4장에서는 자기 역할이 만들거나 받는 기록만 찾아 읽으세요. 나머지는 필요할 때 봐요.
 > **정본은 `schemas.py`예요.** 이 문서는 설명서라서, 둘이 다르면 `schemas.py`가 맞고 이 문서를 고쳐요.
 > **바꾸는 순서:** 디스코드에 한 줄 → `schemas.py`와 이 문서를 같은 PR에서 고침 → `python schemas.py` 통과 → 그 기록을 받아 쓰는 역할이 확인 → 합치기 (9장)
@@ -14,13 +15,14 @@
   - 검색·답변이 만드는 것: 답변 `Answer`
   - 평가가 만드는 것: 정답 `GoldItem`
   - 이 밖에 입력·평가용 보조 기록이 있어요.
-- `python schemas.py`를 돌리면 일곱 가지를 점검해요.
-  - 예시 30개가 약속을 지키는지
+- `python schemas.py`를 돌리면 여덟 가지를 점검해요.
+  - 예시 34개가 약속을 지키는지
   - 틀린 기록 14가지가 막히는지
   - 규칙표·별칭 CSV 예시가 읽히는지 (빈칸·겹치는 줄·엑셀식 날짜는 막히는지)
   - Chroma 필터와 파이썬 필터가 같은 결과를 내는지
   - 근거 쪽 비교가 맞는지
   - 원 미만 버림·개인정보 가림·같은 날 항목 합치기 도우미가 맞는지
+  - LLM 출력 모양 3개가 strict 조건을 만족하고, 1~3세대 판을 판 목록에 넣을 수 있는지
   - 이 문서의 4.7 규칙표 예시·8장 코드표·머리말 버전이 `schemas.py`와 같은지
 - 꼭 지킬 다섯 가지
   1. `None`은 '모름', 빈 목록 `[]`은 '없음'이에요.
@@ -36,7 +38,7 @@ silson-check/
 ├─ CONTRACT.md · schemas.py      공용. 바꾸면 리뷰 1명 이상
 ├─ requirements.txt · .env.example
 ├─ data/                         데이터·증권
-│  ├─ raw/                       약관 PDF와 기준 원문. 팀 전체가 이 한 벌만 써요
+│  ├─ raw/                       팀 드라이브 rag_4팀_데이터를 그대로 복사(약관/ 외부기준/ 분쟁사례/ 메타데이터 csv 3개). 팀 전체가 이 한 벌만 써요
 │  ├─ processed/
 │  │  ├─ documents.json          SourceDoc 목록
 │  │  ├─ policy_versions.json    PolicyVersion 목록 (판 목록)
@@ -49,7 +51,8 @@ silson-check/
 │  ├─ calc.py
 │  └─ test_calc.py
 ├─ eval/                         평가
-│  ├─ gold/gold_v0.jsonl         GoldItem
+│  ├─ gold/gold_team_v0.jsonl    GoldItem (팀 드라이브 자료만으로 만든 정답 30문항. 저장소에 올려요)
+│  ├─ gold/local/                개인 작업용 정답·날것 질문 (저장소에 올리지 않아요. .gitignore)
 │  ├─ configs/<config_id>.json   ExperimentConfig
 │  ├─ runs/<run_id>/             answers.jsonl · scores.jsonl · summary.json
 │  └─ metrics.py
@@ -66,7 +69,7 @@ silson-check/
 | `data/processed/chunks.jsonl` | `Chunk` | 데이터·증권 | JSONL |
 | `data/processed/aliases.csv` | `AliasRow` | 데이터·증권 | CSV |
 | `rules/rule_table.csv` | `RuleRow` | 규칙·계산 | CSV |
-| `eval/gold/gold_v0.jsonl` | `GoldItem` | 평가·화면 | JSONL |
+| `eval/gold/gold_team_v0.jsonl` | `GoldItem` | 평가·화면 | JSONL |
 | `eval/configs/*.json` | `ExperimentConfig` | 평가·화면 (검색 담당과 함께) | JSON |
 | `eval/runs/<run_id>/answers.jsonl` | `Answer` | 평가·화면 (실행) | JSONL |
 | `eval/runs/<run_id>/scores.jsonl` | `ItemScore` | 평가·화면 | JSONL |
@@ -96,6 +99,7 @@ silson-check/
 | 11 | 비율을 곱한 금액은 원 미만을 버리고, 계산은 정수(또는 분수)로 해요. `ratio_amount(amount, ratio)`와 `copay_rate_amount(copay, insurer)`를 써요. 영수증 금액은 영수증에 찍힌 정수 그대로 받아요. | 약관에는 원 미만 규정이 없어요(두 판 모두 검색 0건). 금액 일치는 원 단위까지 같아야 해서 모두 같은 함수로 버려야 끝자리가 흔들리지 않아요. float 반올림은 1~300만 원에서 정수 계산과 15만 건이 달랐어요 |
 | 12 | 질문·질환명은 LLM에 보내기 전에 `mask_pii()`로 가리고, 가린 문장만 기록해요. `UserInput.pii_masked`가 `true`인 입력만 흐름이 LLM에 보내요. | 증권은 칸을 없앴지만 질문 문장에는 이름·연락처가 들어올 수 있어요 |
 | 13 | 실험 기록(`eval/runs/`)에는 합성 입력(정답 문항)만 남겨요. 실제 사용자의 질문·진료 정보는 세션이 끝나면 저장하지 않아요(v4 8.1). | 진료 정보는 민감정보예요 |
+| 14 | 질문 문장에서 뽑은 값(`ExtractedInput`)은 화면이 "이렇게 이해했어요"로 보여 주고 사용자가 확인한 뒤에만 `UserInput`에 채워요. 채운 칸 이름은 `filled_from_text`에 남겨요. 세대·판은 문장에서 뽑지 않고 증권으로만 정해요. | 날것 질문에 되묻기만 돌려주면 도움이 안 되고, 뽑은 값을 그냥 믿으면 조용히 틀려요 |
 
 ## 3. 흐름과 함수 약속
 
@@ -103,6 +107,7 @@ silson-check/
 
 | # | 단계 | 함수 (파일) | 받는 것 | 돌려주는 것 | 담당 |
 |---|---|---|---|---|---|
+| 0 | 입력 정리 | `parse_question(question)` (`retrieval/pipeline.py`) | 질문 문장 | `ExtractedInput` (화면이 확인받은 뒤 `UserInput`에 채움) | 검색·답변 |
 | 1 | 판 고르기 | `select_version(cert, versions)` (`data/versions.py`) | `Certificate`, `list[PolicyVersion]` | `VersionPick` | 데이터·증권 |
 | 2 | 계산 입력 만들기 | `build_calc_input(user_input, pick, versions)` (`retrieval/pipeline.py`) | `UserInput`, `VersionPick` | `CalcInput` | 검색·답변 |
 | 3 | 계산 | `calculate(calc_input, rules)` (`rules/calc.py`) | `CalcInput`, `list[RuleRow]` | `CalcResult` | 규칙·계산 |
@@ -113,10 +118,11 @@ silson-check/
 - **증권 읽기:** 사진·PDF를 `Certificate`로 바꾸는 일은 `data/certificate.py`가 해요. 원본은 `private/`에만 둬요.
 - **LLM 호출:** `answer()` 안에서만 해요. 모델·온도·seed는 `ExperimentConfig`에서 가져와요. `pii_masked=false`인 입력이 오면 LLM을 부르지 않고 오류를 내요(2장 12번).
 - **개인정보 가리기:** 화면이 질문·질환명을 `mask_pii()`로 가리고 `pii_masked=true`로 넘겨요. 참고 구현은 번호(주민번호·전화·이메일·카드)만 잡으니, 이름은 '이름은 적지 마세요' 안내나 2-1 수업의 Presidio 방식으로 보완해요.
-- **LLM 출력 모양:** 두 가지예요.
+- **LLM 출력 모양:** 세 가지예요.
   - 답변 문장: `AnswerDraft`
   - 조항에서 숫자 뽑기(v4안): `ExtractedNumbers`
-  - 둘 다 기본값이 없고 모든 칸이 필수라, OpenAI strict 모드의 구조화 출력에 바로 쓸 수 있어요(`python schemas.py --json-schema AnswerDraft`). openai 3.8.0의 strict 변환(`additionalProperties: false`, 모든 칸 required)과 langchain-openai 1.7.2의 `with_structured_output(..., method="json_schema", strict=True)` 바인딩을 호출 없이 확인했어요(2026-10-22). 실제 호출도 확인했어요(2026-10-22, gpt-4o-mini-2024-07-18, 각 1회): 두 모양 모두 strict로 파싱됐고, `AnswerDraft`는 계산 결과의 금액(84,000원)을 그대로 옮겼으며 흐름이 `Answer`로 바꿔 검증을 통과했어요. 다만 프롬프트 v0에서는 ② 층(금감원 기준)을 빼먹고 반말로 답해서, 검색·답변 담당이 `prompt_version`을 올리며 손봐야 해요. `ExtractedNumbers`는 7개 중 5개만 규칙표와 맞았어요(3만 원 공제를 `cap_per_visit_krw`로, 부위당 6회를 `first_block_count`로 잘못 분류). 10장 1번(규칙표 계산)의 근거예요.
+  - 질문 문장에서 칸 뽑기(입력 정리): `ExtractedInput`
+  - 셋 다 기본값이 없고 모든 칸이 필수라, OpenAI strict 모드의 구조화 출력에 바로 쓸 수 있어요(`python schemas.py --json-schema AnswerDraft`). openai 3.8.0의 strict 변환(`additionalProperties: false`, 모든 칸 required)과 langchain-openai 1.7.2의 `with_structured_output(..., method="json_schema", strict=True)` 바인딩을 호출 없이 확인했어요(2026-10-22). 실제 호출도 확인했어요(2026-10-22, gpt-4o-mini-2024-07-18, 각 1회): 두 모양 모두 strict로 파싱됐고, `AnswerDraft`는 계산 결과의 금액(84,000원)을 그대로 옮겼으며 흐름이 `Answer`로 바꿔 검증을 통과했어요. 다만 프롬프트 v0에서는 ② 층(금감원 기준)을 빼먹고 반말로 답해서, 검색·답변 담당이 `prompt_version`을 올리며 손봐야 해요. `ExtractedNumbers`는 7개 중 5개만 규칙표와 맞았어요(3만 원 공제를 `cap_per_visit_krw`로, 부위당 6회를 `first_block_count`로 잘못 분류). 10장 1번(규칙표 계산)의 근거예요.
 - **금액 문장:** 계산 결과가 있는 실험이면, 흐름이 `AnswerDraft`의 금액 칸을 `CalcResult`로 덮어써요. 금액 문장도 코드가 `CalcResult`로 만들어요.
 - **되묻기 문장:** 코드표의 템플릿으로 만들어요(`ask_back_text(codes)`).
 
@@ -150,15 +156,15 @@ silson-check/
 | `KB_4G_2602` | KB 4세대 26.02판 약관 | policy | (판으로 거름) |
 | `KB_5G_2607` | KB 5세대 26.07판 약관 (메인) | policy | (판으로 거름) |
 | `FSS_MANUAL_2601` | 금감원 도수치료 분쟁해결기준 | fss_standard | 2026-01-16 |
-| `FSS_ESWT_2606` | 금감원 체외충격파 분쟁조정기준 | fss_standard | 2026-07-01 |
-| `FSS_ESWT_PR_2606` | 금감원 보도자료 (체외충격파 기준, 6/24) | notice | 2026-07-01 |
-| `MOHW_MANUAL_PR_2607` | 복지부 보도자료 (도수치료 관리급여 시행, 7/2) | notice | 2026-07-01 |
-| `MOHW_MANUAL_QA_2607` | 복지부 도수치료 급여기준 질의응답 | notice | 2026-07-01 |
-| `FSC_GEN5_PR_2605` | 금융위 5세대 실손 출시 보도자료 | notice | 2026-05-06 |
+| `FSS_ESWT_2607` | 금감원 체외충격파 분쟁조정기준 (txt, 시행 7/1) | fss_standard | 2026-07-01 |
+| `FSS_ESWT_PR_2606` | 금감원 보도자료 (체외충격파 기준, 6/24, txt) | notice | 2026-07-01 |
+| `FSS_MANUAL_2601` | 금감원 도수치료 분쟁해결기준 (txt) | fss_standard | 2026-01-16 |
+| `MOHW_MANUAL_PR_2607` | 복지부 보도자료 (도수치료 관리급여 시행, 7/1 배포, txt) | notice | 2026-07-01 |
+| `MOHW_MANUAL_QA_2607` | 복지부 도수치료 급여기준 질의응답 (txt, 39개 중 Q1·2·4·7~14 발췌) | notice | 2026-07-01 |
+| `FSS_CASE_072` · `FSS_CASE_099` · `FSS_CASE_128` · `FSS_CASE_157` | 금감원 분쟁조정사례 4건 (txt) | fss_case | (날짜로 안 거름) |
 | `FSC_GEN5_QA_2605` | 금융위 5세대 실손 출시 Q&A (6번: 관리급여) | notice | 2026-05-06 |
-| `FSS_CASE_{번호}` | 금감원 분쟁조정사례 (v4 기준 4건) | fss_case | (날짜로 안 거름) |
 
-`FSC_GEN5_QA_2605`는 사전기획서 v4의 데이터 목록에 없어요. 7/1 이후 5세대 도수치료의 공식 답(Q&A 6번)이 이 문서에 있어서 넣자고 제안해요.
+`file`은 팀 드라이브 폴더 구조 그대로예요(예: `data/raw/약관/KB_실손의료비보장보험_5세대_20260701_25369_메인.pdf`, `data/raw/외부기준/금감원_분쟁조정기준_20260701_체외충격파.txt`). 외부기준·분쟁사례는 쪽이 없는 txt라 `page_pdf=1`이에요. 복지부 질의응답 발췌본에는 Q25(F항·95%)가 없어서 95%의 근거는 복지부 보도자료로 적어요. `FSC_GEN5_QA_2605`는 팀 드라이브에 없어요. 7/1 이후 5세대 도수치료의 공식 답(Q&A 6번)이 이 문서에 있어서 넣자고 제안하지만, 팀이 넣기 전까지 팀 정답은 이 문서를 쓰지 않아요(10장 4번).
 
 `PolicyVersion`은 약관 판 하나예요(`data/processed/policy_versions.json`). 판 고르기에 써요.
 
@@ -169,7 +175,7 @@ silson-check/
 | `line` | 문자열 | ✔ | 상품 계열. 기본 `실손의료비보장보험`. 계열이 다르면 판 이름이 같아도 쪽 번호가 달라요 |
 | `product_name` | 문자열 | ✔ | 표지의 상품명. 예: `KB손보 실손의료비보장보험(무배당)(26.02)` |
 | `version_label` | 문자열 | ✔ | 판 이름 `YY.MM` |
-| `generation` | 4 또는 5 | ✔ | 세대 |
+| `generation` | 1~5 | ✔ | 세대. 1~3세대 판도 `supported: false`로 넣어 증권만으로 세대를 판정해요 |
 | `product_code` | 문자열 | | 표지의 보종 코드 |
 | `sale_from` · `sale_to` | 날짜 | | 판매 기간 (KB 상품공시실의 판매기간 칸) |
 | `supported` | 참/거짓 | ✔ | 이번 범위에서 답하는 판인지 |
@@ -177,7 +183,7 @@ silson-check/
 | `coverages_offered` | 담보 코드 목록 | | 이 판에 있는 담보 |
 
 - **지원하지 않는 판도 목록에 넣어요.** KB 판을 모두 `supported: false`로 넣어 두면, 26.09판 가입자에게 26.07판으로 대신 답하지 않고 "지원하지 않는 판"이라고 말할 수 있어요.
-- **상품코드는 표지 기준이에요.** v4는 25091·25369·24270이고 KB 공시 목록은 25092·25370·24271이라, 팀 파일 표지로 확인해야 해요.
+- **판매 기간·상품코드는 팀 `메타데이터_약관버전.csv` 그대로예요.** 24.01(24270) 2024-01-01~03-31, 26.02(25091) 2026-02-01~04-30, 26.07(25369) 2026-07-01~08-31. 검색 대상 쪽(`search_pages`)은 `약관_검색범위.csv`의 '포함' 줄이에요. 대조용 파일(25092·25478)과 쪽이 같았어요.
 
 ### 4.2 조문 조각 `Chunk`
 
@@ -254,6 +260,7 @@ term,treatment,expand_to,generation,note
 | `visit` | `VisitInfo` | ✔ | 이번 진료 (빈칸이 많아도 돼요) |
 | `history` | `HistoryItem` 목록 | | 이전 치료. `None` = 모름, `[]` = 없음 |
 | `pii_masked` | 참/거짓 | | 질문·질환명의 개인정보를 가렸는지. 기본 `false`, 화면이 가린 뒤 `true`. 정답은 합성 입력이라 `true` |
+| `filled_from_text` | 문자열 목록 | | 양식이 아니라 질문 문장(`ExtractedInput`)에서 뽑아 채운 칸 이름. 예: `["visit.treatment", "visit.cost_krw"]` |
 
 `VisitInfo`는 이번 진료 한 건이에요.
 
@@ -363,41 +370,64 @@ term,treatment,expand_to,generation,note
 
 `load_rule_table()`은 판·담보·치료·규칙 종류·기간이 같고 진료일 범위가 겹치는 줄이 둘 있으면 두 줄의 이름과 함께 막아요. 엑셀이 바꿔 놓은 값(`2026/7/1`, `3.5E+06`, `79.0`, `30%`)도 막히고 한국어 힌트가 붙어요. `;` 뒤의 공백과 끝 세미콜론은 괜찮아요.
 
-예시 31줄이에요. 4세대는 26.02 대조용 파일, 5세대는 26.09 대조용 파일의 쪽이에요. 5세대 중증 3대비급여 9줄(`G5_S3NB_*`)은 26.09판 PDF p.85–86(인쇄 83–84)의 <표1>과 주)에서 옮겼어요. 5세대 줄은 팀의 26.07 파일로 쪽을 확인해 `KB_5G_2607`로 옮겨 적어요.
+예시 54줄이에요. 쪽은 모두 팀 드라이브 파일 기준이에요(4세대 24270·25091은 쪽이 같아 `KB_4G_2602`로 적었고, 5세대는 25369). 묶음은 4세대 3대비급여 7줄·비급여 통원(상해·질병) 8줄, 5세대 중증 3대비급여 9줄·중증 통원 8줄·비중증 통원 8줄·비중증 제외 6줄, 금감원 체외충격파 4줄, 복지부 관리급여 4줄이에요. 외부기준 txt는 쪽이 없어 `evidence_page_pdf=1`이에요. 5세대 중증 통원 1회당 한도 조항(`G5_S*_OUT_CAP_VISIT`)의 쪽만 p.92 근처로 추정이라 확인이 필요해요.
 
 ```csv
 rule_id,layer,doc_ids,coverage,treatments,param,value,unit,period,counter_group,visit_from,visit_to,evidence_doc_id,evidence_page_pdf,evidence_page_printed,evidence_article,evidence_quote,status,checked_by,note
-G4_3NB_MSK_DED_FIXED,policy,KB_4G_2401;KB_4G_2602,three_nonbenefit,manual_therapy;eswt;prolotherapy,deductible_fixed_krw,30000,krw,per_visit,G4_3NB_MSK,,,KB_4G_2602,79,78,비급여 실손의료비 특별약관 제3조 3대비급여 표,1회당 3만원과 보장대상의료비의 30% 중 큰 금액,draft,,24.01판 쪽은 팀 파일로 확인
-G4_3NB_MSK_DED_RATIO,policy,KB_4G_2401;KB_4G_2602,three_nonbenefit,manual_therapy;eswt;prolotherapy,deductible_ratio,0.3,ratio,per_visit,G4_3NB_MSK,,,KB_4G_2602,79,78,비급여 실손의료비 특별약관 제3조 3대비급여 표,,draft,,
-G4_3NB_MSK_ANNUAL_AMOUNT,policy,KB_4G_2401;KB_4G_2602,three_nonbenefit,manual_therapy;eswt;prolotherapy,annual_amount_krw,3500000,krw,policy_year,G4_3NB_MSK,,,KB_4G_2602,79,78,비급여 실손의료비 특별약관 제3조 3대비급여 표,각 상해·질병 치료행위를 합산하여 350만원 이내에서 50회까지,draft,,
-G4_3NB_MSK_ANNUAL_COUNT,policy,KB_4G_2401;KB_4G_2602,three_nonbenefit,manual_therapy;eswt;prolotherapy,annual_count,50,count,policy_year,G4_3NB_MSK,,,KB_4G_2602,79,78,비급여 실손의료비 특별약관 제3조 3대비급여 표,,draft,,보상한 횟수로 셈(PDF p.80 예시)
-G4_3NB_MSK_FIRST_BLOCK,policy,KB_4G_2401;KB_4G_2602,three_nonbenefit,manual_therapy;eswt;prolotherapy,first_block_count,10,count,policy_year,G4_3NB_MSK,,,KB_4G_2602,79,78,3대비급여 표 주),최초 10회 보장하고,draft,,
-G4_3NB_MSK_REVIEW_BLOCK,policy,KB_4G_2401;KB_4G_2602,three_nonbenefit,manual_therapy;eswt;prolotherapy,review_block_count,10,count,policy_year,G4_3NB_MSK,,,KB_4G_2602,79,78,3대비급여 표 주),증상의 개선·병변호전 등이 확인된 경우에 한하여 10회 단위로,draft,,
-G4_3NB_INJ_ANNUAL_AMOUNT,policy,KB_4G_2401;KB_4G_2602,three_nonbenefit,injection,annual_amount_krw,2500000,krw,policy_year,G4_3NB_INJ,,,KB_4G_2602,79,78,비급여 실손의료비 특별약관 제3조 3대비급여 표,250만원 이내에서 50회까지,draft,,
-G5_NSD_OUT_DED_FIXED,policy,KB_5G_2609,nonsevere_disease_nonbenefit,*,deductible_fixed_krw,50000,krw,per_day,G5_NSD_OUT,,,KB_5G_2609,97,95,특별약관2 제3조 (2)질병비급여 통원 <표1>,5만원과 보장대상 의료비의 50% 중 큰 금액,draft,,대조용 26.09판. 팀 26.07판으로 옮겨 적기
-G5_NSD_OUT_DED_RATIO,policy,KB_5G_2609,nonsevere_disease_nonbenefit,*,deductible_ratio,0.5,ratio,per_day,G5_NSD_OUT,,,KB_5G_2609,97,95,특별약관2 제3조 (2)질병비급여 통원 <표1>,,draft,,
-G5_NSD_OUT_CAP_DAY,policy,KB_5G_2609,nonsevere_disease_nonbenefit,*,cap_per_day_krw,SUM_INSURED,krw,per_day,G5_NSD_OUT,,,KB_5G_2609,103,101,특별약관2 보험가입금액 한도 조항,통원 1일당 20만원 이내에서 계약자가 선택한 금액,draft,,
-G5_NSD_OUT_DAYS,policy,KB_5G_2609,nonsevere_disease_nonbenefit,*,annual_visit_limit,100,count,policy_year,G5_NSD_OUT,,,KB_5G_2609,97,95,특별약관2 제3조 (2)질병비급여 통원,통원 100일을 한도,draft,,
-G5_NSD_EXCL_MSK,policy,KB_5G_2609,nonsevere_disease_nonbenefit,manual_therapy;prolotherapy;msk_physio_other,excluded,true,bool,,,,,KB_5G_2609,101,99,특별약관2 제4조 (2)질병비급여 17호,근골격계 이학요법치료 치료행위에 수반된 일체의 의료비,draft,,
-G5_NSD_EXCL_ESWT,policy,KB_5G_2609,nonsevere_disease_nonbenefit,eswt,excluded,true,bool,,,,,KB_5G_2609,101,99,특별약관2 제4조 (2)질병비급여 18호,,draft,,
-G5_NSD_EXCL_INJ,policy,KB_5G_2609,nonsevere_disease_nonbenefit,injection,excluded,true,bool,,,,,KB_5G_2609,101,99,특별약관2 제4조 (2)질병비급여 16호,,draft,,항암제·항생제·희귀의약품은 제외(보상)
-G5_S3NB_REQUIRES_SEVERE,policy,KB_5G_2609,severe_three_nonbenefit,*,requires_severe,true,bool,,,,,KB_5G_2609,85,83,특별약관1 제3조 (3)3대비급여 ①,산정특례 대상 질환에 대한 아래의 비급여 의료행위로 치료를 받은 경우,draft,,대조용 26.09판. 팀 26.07판으로 옮겨 적기
-G5_S3NB_MSK_DED_FIXED,policy,KB_5G_2609,severe_three_nonbenefit,manual_therapy;prolotherapy;msk_physio_other;eswt,deductible_fixed_krw,30000,krw,per_visit,G5_S3NB_MSK,,,KB_5G_2609,86,84,특별약관1 제3조 (3)3대비급여 <표1>,1회당 3만원과 보장대상의료비의 30% 중 큰 금액,draft,,
-G5_S3NB_MSK_DED_RATIO,policy,KB_5G_2609,severe_three_nonbenefit,manual_therapy;prolotherapy;msk_physio_other;eswt,deductible_ratio,0.3,ratio,per_visit,G5_S3NB_MSK,,,KB_5G_2609,86,84,특별약관1 제3조 (3)3대비급여 <표1>,,draft,,
-G5_S3NB_MSK_ANNUAL_AMOUNT,policy,KB_5G_2609,severe_three_nonbenefit,manual_therapy;prolotherapy;msk_physio_other;eswt,annual_amount_krw,3500000,krw,policy_year,G5_S3NB_MSK,,,KB_5G_2609,86,84,특별약관1 제3조 (3)3대비급여 <표1>,각 상해·질병 치료행위를 합산하여 350만원 이내에서 50회까지 보상,draft,,p.13 요약표는 '연간 보험가입금액 한도'라고 써서 350만원이 가입금액인지 26.07판·증권으로 확인
-G5_S3NB_MSK_ANNUAL_COUNT,policy,KB_5G_2609,severe_three_nonbenefit,manual_therapy;prolotherapy;msk_physio_other;eswt,annual_count,50,count,policy_year,G5_S3NB_MSK,,,KB_5G_2609,86,84,특별약관1 제3조 (3)3대비급여 <표1>,,draft,,보상한 횟수로 셈(p.86 예시)
-G5_S3NB_MSK_FIRST_BLOCK,policy,KB_5G_2609,severe_three_nonbenefit,manual_therapy;prolotherapy;msk_physio_other;eswt,first_block_count,10,count,policy_year,G5_S3NB_MSK,,,KB_5G_2609,86,84,3대비급여 <표1> 주),최초 10회 보장하고,draft,,
-G5_S3NB_MSK_REVIEW_BLOCK,policy,KB_5G_2609,severe_three_nonbenefit,manual_therapy;prolotherapy;msk_physio_other;eswt,review_block_count,10,count,policy_year,G5_S3NB_MSK,,,KB_5G_2609,86,84,3대비급여 <표1> 주),증상의 개선·병변호전 등이 확인된 경우에 한하여 10회 단위로 연간 50회까지,draft,,확인 방법(관절가동범위·통증평가척도·자세평가·근력검사·초음파)이 약관 부가설명에 있음
-G5_S3NB_INJ_ANNUAL_AMOUNT,policy,KB_5G_2609,severe_three_nonbenefit,injection,annual_amount_krw,2500000,krw,policy_year,G5_S3NB_INJ,,,KB_5G_2609,86,84,특별약관1 제3조 (3)3대비급여 <표1>,250만원 이내에서 50회까지 보상,draft,,
-G5_S3NB_MRI_ANNUAL_AMOUNT,policy,KB_5G_2609,severe_three_nonbenefit,mri,annual_amount_krw,3000000,krw,policy_year,G5_S3NB_MRI,,,KB_5G_2609,86,84,특별약관1 제3조 (3)3대비급여 <표1>,300만원 이내에서 보상,draft,,횟수 한도 없음
-FSS_ESWT_PART_ANNUAL,fss_standard,FSS_ESWT_2606,,eswt,part_annual_count,6,count,fss_eswt_year,FSS_ESWT,2026-07-01,,FSS_ESWT_2606,1,,3. ㈏ 치료횟수·방법,치료대상 7개 부위별로 각 6회,draft,,좌우·질환명과 관계없이 부위별
-FSS_ESWT_TOTAL_ANNUAL,fss_standard,FSS_ESWT_2606,,eswt,annual_count,12,count,fss_eswt_year,FSS_ESWT,2026-07-01,,FSS_ESWT_2606,1,,3. ㈏ 치료횟수·방법,연간 12회(부위당 6회 주1회) 이내,draft,,
-FSS_ESWT_WEEKLY,fss_standard,FSS_ESWT_2606,,eswt,weekly_count,1,count,iso_week,FSS_ESWT,2026-07-01,,FSS_ESWT_2606,1,,3. ㈏ 치료횟수·방법,,draft,,주의 정의는 기준에 없어 월~일로 가정
-FSS_ESWT_SAME_SESSION,fss_standard,FSS_ESWT_2606,,eswt,same_session_one_part,true,bool,per_visit,,2026-07-01,,FSS_ESWT_2606,1,,3. ㈏ 치료횟수·방법,동일 회차 내 다수 부위를 치료하는 경우에도 1개 부위 치료에 대한 의료비만 보상,draft,,
-MOHW_DOSU_DAILY,notice,MOHW_MANUAL_QA_2607,,manual_therapy,daily_count,1,count,per_day,MOHW_DOSU,2026-07-01,,MOHW_MANUAL_QA_2607,2,,Q9,여러 부위에 실시하여도 1일 1회만 산정,draft,,관리급여(급여)로 받은 도수치료
-MOHW_DOSU_WEEKLY,notice,MOHW_MANUAL_QA_2607,,manual_therapy,weekly_count,2,count,iso_week,MOHW_DOSU,2026-07-01,,MOHW_MANUAL_QA_2607,2,,Q10,주단위는 월요일부터 일요일까지,draft,,
-MOHW_DOSU_ANNUAL,notice,MOHW_MANUAL_QA_2607,,manual_therapy,annual_count,15,count,fiscal_year,MOHW_DOSU,2026-07-01,,MOHW_MANUAL_QA_2607,2,,Q11,2026년은 적용일(7.1.)부터 12.31.까지 15회,draft,,수술·골절 등으로 인한 관절 구축·강직이면 24회
-MOHW_DOSU_COPAY,notice,MOHW_MANUAL_QA_2607,,manual_therapy,copay_rate,0.95,ratio,,,2026-07-01,,MOHW_MANUAL_QA_2607,6,,Q25,선별급여 95%를 적용,draft,,
+G4_3NB_MSK_DED_FIXED,policy,KB_4G_2401;KB_4G_2602,three_nonbenefit,manual_therapy;eswt;prolotherapy,deductible_fixed_krw,30000,krw,per_visit,G4_3NB_MSK,,,KB_4G_2602,79,78,비급여 실손의료비 특별약관 제3조 (3)3대비급여 <표1>,1회당 3만원과 보장대상의료비의 30% 중 큰 금액,draft,,24270·25091 모두 PDF p.79(인쇄 78)
+G4_3NB_MSK_DED_RATIO,policy,KB_4G_2401;KB_4G_2602,three_nonbenefit,manual_therapy;eswt;prolotherapy,deductible_ratio,0.3,ratio,per_visit,G4_3NB_MSK,,,KB_4G_2602,79,78,비급여 실손의료비 특별약관 제3조 (3)3대비급여 <표1>,,draft,,
+G4_3NB_MSK_ANNUAL_AMOUNT,policy,KB_4G_2401;KB_4G_2602,three_nonbenefit,manual_therapy;eswt;prolotherapy,annual_amount_krw,3500000,krw,policy_year,G4_3NB_MSK,,,KB_4G_2602,79,78,비급여 실손의료비 특별약관 제3조 (3)3대비급여 <표1>,각 상해·질병 치료행위를 합산하여 350만원 이내에서 50회까지,draft,,
+G4_3NB_MSK_ANNUAL_COUNT,policy,KB_4G_2401;KB_4G_2602,three_nonbenefit,manual_therapy;eswt;prolotherapy,annual_count,50,count,policy_year,G4_3NB_MSK,,,KB_4G_2602,79,78,비급여 실손의료비 특별약관 제3조 (3)3대비급여 <표1>,,draft,,보상한 횟수로 셈(p.80 예시)
+G4_3NB_MSK_FIRST_BLOCK,policy,KB_4G_2401;KB_4G_2602,three_nonbenefit,manual_therapy;eswt;prolotherapy,first_block_count,10,count,policy_year,G4_3NB_MSK,,,KB_4G_2602,79,78,3대비급여 <표1> 주),최초 10회 보장하고,draft,,
+G4_3NB_MSK_REVIEW_BLOCK,policy,KB_4G_2401;KB_4G_2602,three_nonbenefit,manual_therapy;eswt;prolotherapy,review_block_count,10,count,policy_year,G4_3NB_MSK,,,KB_4G_2602,79,78,3대비급여 <표1> 주),증상의 개선·병변호전 등이 확인된 경우에 한하여 10회 단위로 연간 50회까지,draft,,
+G4_3NB_INJ_ANNUAL_AMOUNT,policy,KB_4G_2401;KB_4G_2602,three_nonbenefit,injection,annual_amount_krw,2500000,krw,policy_year,G4_3NB_INJ,,,KB_4G_2602,79,78,비급여 실손의료비 특별약관 제3조 (3)3대비급여 <표1>,250만원 이내에서 50회까지,draft,,
+G4_NBI_OUT_DED_FIXED,policy,KB_4G_2401;KB_4G_2602,injury_nonbenefit,*,deductible_fixed_krw,30000,krw,per_visit,G4_NBI_OUT,,,KB_4G_2602,77,76,비급여 실손의료비 특별약관 제3조 (1)상해비급여 통원 <표1>,3만원과 보장대상의료비의 30% 중 큰 금액,draft,,3대비급여 항목(도수·체외·증식·주사·MRI)은 이 줄이 아니라 3대비급여 줄로 계산
+G4_NBI_OUT_DED_RATIO,policy,KB_4G_2401;KB_4G_2602,injury_nonbenefit,*,deductible_ratio,0.3,ratio,per_visit,G4_NBI_OUT,,,KB_4G_2602,77,76,비급여 실손의료비 특별약관 제3조 (1)상해비급여 통원 <표1>,,draft,,
+G4_NBI_OUT_CAP_VISIT,policy,KB_4G_2401;KB_4G_2602,injury_nonbenefit,*,cap_per_visit_krw,SUM_INSURED,krw,per_visit,G4_NBI_OUT,,,KB_4G_2602,84,83,비급여 실손의료비 특별약관 제5조 보험가입금액 한도,통원 1회당 20만원 이내에서 회사가 정한 금액 중 계약자가 선택한 금액,draft,,
+G4_NBI_OUT_VISITS,policy,KB_4G_2401;KB_4G_2602,injury_nonbenefit,*,annual_visit_limit,100,count,policy_year,G4_NBI_OUT,,,KB_4G_2602,77,76,비급여 실손의료비 특별약관 제3조 (1)상해비급여 통원,매년 계약해당일부터 1년간 통원 100회를 한도,draft,,
+G4_NBD_OUT_DED_FIXED,policy,KB_4G_2401;KB_4G_2602,disease_nonbenefit,*,deductible_fixed_krw,30000,krw,per_visit,G4_NBD_OUT,,,KB_4G_2602,78,77,비급여 실손의료비 특별약관 제3조 (2)질병비급여 통원 <표1>,3만원과 보장대상의료비의 30% 중 큰 금액,draft,,
+G4_NBD_OUT_DED_RATIO,policy,KB_4G_2401;KB_4G_2602,disease_nonbenefit,*,deductible_ratio,0.3,ratio,per_visit,G4_NBD_OUT,,,KB_4G_2602,78,77,비급여 실손의료비 특별약관 제3조 (2)질병비급여 통원 <표1>,,draft,,
+G4_NBD_OUT_CAP_VISIT,policy,KB_4G_2401;KB_4G_2602,disease_nonbenefit,*,cap_per_visit_krw,SUM_INSURED,krw,per_visit,G4_NBD_OUT,,,KB_4G_2602,84,83,비급여 실손의료비 특별약관 제5조 보험가입금액 한도,통원 1회당 20만원 이내에서 회사가 정한 금액 중 계약자가 선택한 금액,draft,,
+G4_NBD_OUT_VISITS,policy,KB_4G_2401;KB_4G_2602,disease_nonbenefit,*,annual_visit_limit,100,count,policy_year,G4_NBD_OUT,,,KB_4G_2602,78,77,비급여 실손의료비 특별약관 제3조 (2)질병비급여 통원,매년 계약해당일부터 1년간 통원 100회를 한도,draft,,
+G5_S3NB_REQUIRES_SEVERE,policy,KB_5G_2607,severe_three_nonbenefit,*,requires_severe,true,bool,,,,,KB_5G_2607,85,83,특별약관1 제3조 (3)3대비급여 ①,산정특례 대상 질환에 대한 아래의 비급여 의료행위로 치료를 받은 경우,draft,,
+G5_S3NB_MSK_DED_FIXED,policy,KB_5G_2607,severe_three_nonbenefit,manual_therapy;prolotherapy;msk_physio_other;eswt,deductible_fixed_krw,30000,krw,per_visit,G5_S3NB_MSK,,,KB_5G_2607,86,84,특별약관1 제3조 (3)3대비급여 <표1>,1회당 3만원과 보장대상의료비의 30% 중 큰 금액,draft,,
+G5_S3NB_MSK_DED_RATIO,policy,KB_5G_2607,severe_three_nonbenefit,manual_therapy;prolotherapy;msk_physio_other;eswt,deductible_ratio,0.3,ratio,per_visit,G5_S3NB_MSK,,,KB_5G_2607,86,84,특별약관1 제3조 (3)3대비급여 <표1>,,draft,,
+G5_S3NB_MSK_ANNUAL_AMOUNT,policy,KB_5G_2607,severe_three_nonbenefit,manual_therapy;prolotherapy;msk_physio_other;eswt,annual_amount_krw,3500000,krw,policy_year,G5_S3NB_MSK,,,KB_5G_2607,86,84,특별약관1 제3조 (3)3대비급여 <표1>,각 상해·질병 치료행위를 합산하여 350만원 이내에서 50회까지 보상,draft,,팀원 증권의 중증 3대비급여 가입금액도 350만원
+G5_S3NB_MSK_ANNUAL_COUNT,policy,KB_5G_2607,severe_three_nonbenefit,manual_therapy;prolotherapy;msk_physio_other;eswt,annual_count,50,count,policy_year,G5_S3NB_MSK,,,KB_5G_2607,86,84,특별약관1 제3조 (3)3대비급여 <표1>,,draft,,보상한 횟수로 셈(p.86 예시)
+G5_S3NB_MSK_FIRST_BLOCK,policy,KB_5G_2607,severe_three_nonbenefit,manual_therapy;prolotherapy;msk_physio_other;eswt,first_block_count,10,count,policy_year,G5_S3NB_MSK,,,KB_5G_2607,86,84,3대비급여 <표1> 주),최초 10회 보장하고,draft,,
+G5_S3NB_MSK_REVIEW_BLOCK,policy,KB_5G_2607,severe_three_nonbenefit,manual_therapy;prolotherapy;msk_physio_other;eswt,review_block_count,10,count,policy_year,G5_S3NB_MSK,,,KB_5G_2607,86,84,3대비급여 <표1> 주),증상의 개선·병변호전 등이 확인된 경우에 한하여 10회 단위로 연간 50회까지,draft,,확인 방법(관절가동범위·통증평가척도·자세평가·근력검사·초음파)이 약관 부가설명에 있음
+G5_S3NB_INJ_ANNUAL_AMOUNT,policy,KB_5G_2607,severe_three_nonbenefit,injection,annual_amount_krw,2500000,krw,policy_year,G5_S3NB_INJ,,,KB_5G_2607,86,84,특별약관1 제3조 (3)3대비급여 <표1>,250만원 이내에서 50회까지 보상,draft,,
+G5_S3NB_MRI_ANNUAL_AMOUNT,policy,KB_5G_2607,severe_three_nonbenefit,mri,annual_amount_krw,3000000,krw,policy_year,G5_S3NB_MRI,,,KB_5G_2607,86,84,특별약관1 제3조 (3)3대비급여 <표1>,300만원 이내에서 보상,draft,,횟수 한도 없음
+G5_SI_OUT_DED_FIXED,policy,KB_5G_2607,severe_injury_nonbenefit,*,deductible_fixed_krw,30000,krw,per_visit,G5_SI_OUT,,,KB_5G_2607,83,81,특별약관1 제3조 (1)상해비급여 통원 <표1>,3만원과 보장대상의료비의 30% 중 큰 금액,draft,,산정특례 대상 질환 치료만(제3조 ①). 3대비급여 항목은 3대비급여 줄로
+G5_SI_OUT_DED_RATIO,policy,KB_5G_2607,severe_injury_nonbenefit,*,deductible_ratio,0.3,ratio,per_visit,G5_SI_OUT,,,KB_5G_2607,83,81,특별약관1 제3조 (1)상해비급여 통원 <표1>,,draft,,
+G5_SI_OUT_CAP_VISIT,policy,KB_5G_2607,severe_injury_nonbenefit,*,cap_per_visit_krw,SUM_INSURED,krw,per_visit,G5_SI_OUT,,,KB_5G_2607,92,90,특별약관1 제5조 보험가입금액 한도,통원 1회당 가입금액(팀원 증권: 회당 20만원),draft,,조항 쪽은 p.92 근처로 추정. 팀 파일로 확인
+G5_SI_OUT_VISITS,policy,KB_5G_2607,severe_injury_nonbenefit,*,annual_visit_limit,100,count,policy_year,G5_SI_OUT,,,KB_5G_2607,83,81,특별약관1 제3조 (1)상해비급여 통원,매년 계약해당일부터 1년간 통원 100회를 한도,draft,,
+G5_SD_OUT_DED_FIXED,policy,KB_5G_2607,severe_disease_nonbenefit,*,deductible_fixed_krw,30000,krw,per_visit,G5_SD_OUT,,,KB_5G_2607,84,82,특별약관1 제3조 (2)질병비급여 통원 <표1>,3만원과 보장대상의료비의 30% 중 큰 금액,draft,,
+G5_SD_OUT_DED_RATIO,policy,KB_5G_2607,severe_disease_nonbenefit,*,deductible_ratio,0.3,ratio,per_visit,G5_SD_OUT,,,KB_5G_2607,84,82,특별약관1 제3조 (2)질병비급여 통원 <표1>,,draft,,
+G5_SD_OUT_CAP_VISIT,policy,KB_5G_2607,severe_disease_nonbenefit,*,cap_per_visit_krw,SUM_INSURED,krw,per_visit,G5_SD_OUT,,,KB_5G_2607,92,90,특별약관1 제5조 보험가입금액 한도,통원 1회당 가입금액(팀원 증권: 회당 20만원),draft,,조항 쪽은 p.92 근처로 추정. 팀 파일로 확인
+G5_SD_OUT_VISITS,policy,KB_5G_2607,severe_disease_nonbenefit,*,annual_visit_limit,100,count,policy_year,G5_SD_OUT,,,KB_5G_2607,84,82,특별약관1 제3조 (2)질병비급여 통원,매년 계약해당일부터 1년간 통원 100회를 한도,draft,,
+G5_NSI_OUT_DED_FIXED,policy,KB_5G_2607,nonsevere_injury_nonbenefit,*,deductible_fixed_krw,50000,krw,per_day,G5_NSI_OUT,,,KB_5G_2607,96,94,특별약관2 제3조 (1)상해비급여 통원 <표1>,5만원과 보장대상 의료비의 50% 중 큰 금액,draft,,
+G5_NSI_OUT_DED_RATIO,policy,KB_5G_2607,nonsevere_injury_nonbenefit,*,deductible_ratio,0.5,ratio,per_day,G5_NSI_OUT,,,KB_5G_2607,96,94,특별약관2 제3조 (1)상해비급여 통원 <표1>,,draft,,
+G5_NSI_OUT_CAP_DAY,policy,KB_5G_2607,nonsevere_injury_nonbenefit,*,cap_per_day_krw,SUM_INSURED,krw,per_day,G5_NSI_OUT,,,KB_5G_2607,104,102,특별약관2 제5조 보험가입금액 한도,통원 1일당 20만원 이내에서 회사가 정한 금액 중 계약자가 선택한 금액,draft,,
+G5_NSI_OUT_DAYS,policy,KB_5G_2607,nonsevere_injury_nonbenefit,*,annual_visit_limit,100,count,policy_year,G5_NSI_OUT,,,KB_5G_2607,96,94,특별약관2 제3조 (1)상해비급여 통원,매년 계약해당일부터 1년간 통원 100일을 한도,draft,,
+G5_NSD_OUT_DED_FIXED,policy,KB_5G_2607,nonsevere_disease_nonbenefit,*,deductible_fixed_krw,50000,krw,per_day,G5_NSD_OUT,,,KB_5G_2607,97,95,특별약관2 제3조 (2)질병비급여 통원 <표1>,5만원과 보장대상 의료비의 50% 중 큰 금액,draft,,
+G5_NSD_OUT_DED_RATIO,policy,KB_5G_2607,nonsevere_disease_nonbenefit,*,deductible_ratio,0.5,ratio,per_day,G5_NSD_OUT,,,KB_5G_2607,97,95,특별약관2 제3조 (2)질병비급여 통원 <표1>,,draft,,
+G5_NSD_OUT_CAP_DAY,policy,KB_5G_2607,nonsevere_disease_nonbenefit,*,cap_per_day_krw,SUM_INSURED,krw,per_day,G5_NSD_OUT,,,KB_5G_2607,104,102,특별약관2 제5조 보험가입금액 한도,통원 1일당 20만원 이내에서 회사가 정한 금액 중 계약자가 선택한 금액,draft,,
+G5_NSD_OUT_DAYS,policy,KB_5G_2607,nonsevere_disease_nonbenefit,*,annual_visit_limit,100,count,policy_year,G5_NSD_OUT,,,KB_5G_2607,97,95,특별약관2 제3조 (2)질병비급여 통원,매년 계약해당일부터 1년간 통원 100일을 한도,draft,,
+G5_NSI_EXCL_INJ,policy,KB_5G_2607,nonsevere_injury_nonbenefit,injection,excluded,true,bool,,,,,KB_5G_2607,100,98,특별약관2 제4조 (1)상해비급여 15호,항암제·항생제·희귀의약품을 제외한 주사치료,draft,,
+G5_NSI_EXCL_MSK,policy,KB_5G_2607,nonsevere_injury_nonbenefit,manual_therapy;prolotherapy;msk_physio_other,excluded,true,bool,,,,,KB_5G_2607,100,98,특별약관2 제4조 (1)상해비급여 16호,근골격계 이학요법 치료행위에 수반된 일체의 의료비,draft,,
+G5_NSI_EXCL_ESWT,policy,KB_5G_2607,nonsevere_injury_nonbenefit,eswt,excluded,true,bool,,,,,KB_5G_2607,100,98,특별약관2 제4조 (1)상해비급여 17호,체외충격파 치료행위에 수반된 일체의 의료비,draft,,
+G5_NSD_EXCL_INJ,policy,KB_5G_2607,nonsevere_disease_nonbenefit,injection,excluded,true,bool,,,,,KB_5G_2607,101,99,특별약관2 제4조 (2)질병비급여 16호,항암제·항생제·희귀의약품을 제외한 주사치료,draft,,
+G5_NSD_EXCL_MSK,policy,KB_5G_2607,nonsevere_disease_nonbenefit,manual_therapy;prolotherapy;msk_physio_other,excluded,true,bool,,,,,KB_5G_2607,101,99,특별약관2 제4조 (2)질병비급여 17호,근골격계 이학요법치료 치료행위에 수반된 일체의 의료비,draft,,
+G5_NSD_EXCL_ESWT,policy,KB_5G_2607,nonsevere_disease_nonbenefit,eswt,excluded,true,bool,,,,,KB_5G_2607,102,100,특별약관2 제4조 (2)질병비급여 18호,체외충격파 치료행위에 수반된 일체의 의료비,draft,,18호는 p.102 첫머리
+FSS_ESWT_PART_ANNUAL,fss_standard,FSS_ESWT_2607,,eswt,part_annual_count,6,count,fss_eswt_year,FSS_ESWT,2026-07-01,,FSS_ESWT_2607,1,,3. ㈏ 치료횟수·방법,치료대상 7개 부위별로 각 6회,draft,,좌우·질환명과 관계없이 부위별. txt라 쪽 없음
+FSS_ESWT_TOTAL_ANNUAL,fss_standard,FSS_ESWT_2607,,eswt,annual_count,12,count,fss_eswt_year,FSS_ESWT,2026-07-01,,FSS_ESWT_2607,1,,3. ㈏ 치료횟수·방법,연간 12회(부위당 6회 주1회) 이내,draft,,
+FSS_ESWT_WEEKLY,fss_standard,FSS_ESWT_2607,,eswt,weekly_count,1,count,iso_week,FSS_ESWT,2026-07-01,,FSS_ESWT_2607,1,,3. ㈏ 치료횟수·방법,,draft,,주의 정의는 기준에 없어 월~일로 가정
+FSS_ESWT_SAME_SESSION,fss_standard,FSS_ESWT_2607,,eswt,same_session_one_part,true,bool,per_visit,,2026-07-01,,FSS_ESWT_2607,1,,3. ㈏ 치료횟수·방법,동일 회차 내 다수 부위를 치료하는 경우에도 1개 부위 치료에 대한 의료비만 보상,draft,,
+MOHW_DOSU_DAILY,notice,MOHW_MANUAL_QA_2607,,manual_therapy,daily_count,1,count,per_day,MOHW_DOSU,2026-07-01,,MOHW_MANUAL_QA_2607,1,,Q9,여러 부위에 실시하여도 1일 1회만 산정,draft,,관리급여(급여)로 받은 도수치료. 팀 txt는 쪽 없음
+MOHW_DOSU_WEEKLY,notice,MOHW_MANUAL_QA_2607,,manual_therapy,weekly_count,2,count,iso_week,MOHW_DOSU,2026-07-01,,MOHW_MANUAL_QA_2607,1,,Q10,주단위는 월요일부터 일요일까지,draft,,
+MOHW_DOSU_ANNUAL,notice,MOHW_MANUAL_QA_2607,,manual_therapy,annual_count,15,count,fiscal_year,MOHW_DOSU,2026-07-01,,MOHW_MANUAL_QA_2607,1,,Q11,2026년은 적용일(7.1.)부터 12.31.까지 15회,draft,,수술·골절 등으로 인한 관절 구축·강직이면 24회(Q13)
+MOHW_DOSU_COPAY,notice,MOHW_MANUAL_PR_2607,,manual_therapy,copay_rate,0.95,ratio,,,2026-07-01,,MOHW_MANUAL_PR_2607,1,,본문,본인부담률 95%를 적용한 1회 43850원,draft,,복지부 Q&A 발췌본에는 Q25가 없어 보도자료를 근거로
 ```
 
 ### 4.8 계산 결과 `CalcResult`
@@ -455,11 +485,11 @@ MOHW_DOSU_COPAY,notice,MOHW_MANUAL_QA_2607,,manual_therapy,copay_rate,0.95,ratio
 | 진료일 · 영수증 칸 | 금액 상태 | 사유 · 주의 코드 |
 |---|---|---|
 | 7/1 전 · 비급여 | 3대비급여로 계산 (4세대) | 5세대 비중증이면 `not_covered` + `NC_GEN5_NONSEVERE_EXCLUDED` |
-| 7/1 이후 · 급여 | `not_calculated` | `NCALC_BENEFIT_OUTPATIENT` + `DOSU_MANAGED_BENEFIT`·`DOSU_MANAGED_LIMIT`. 4세대면 `GEN4_MANAGED_UNCONFIRMED`도 넣어요 |
+| 7/1 이후 · 급여 | `not_calculated` | 팀 자료 기준(README 주의 3): `NCALC_MANAGED_UNCONFIRMED` + `MANAGED_UNCONFIRMED`·`DOSU_MANAGED_LIMIT`. 팀이 금융위 5세대 Q&A 6번을 자료에 넣기로 하면 5세대는 `NCALC_BENEFIT_OUTPATIENT` + `DOSU_MANAGED_BENEFIT`로 바꿔요 |
 | 7/1 이후 · 비급여 | `not_covered` | `NC_PERSONAL_NONBENEFIT` + `DOSU_PERSONAL_NONBENEFIT` |
 | 7/1 이후 · 모름 | `needs_input` | `ASK_BILLING_CATEGORY` |
 
-관리급여 도수치료의 영수증 칸은 영수증 견본으로 확인해야 해요. 복지부 Q25의 'F항'은 병원이 심평원에 내는 청구 명세서의 칸이고, 환자 영수증의 칸이 아니에요.
+관리급여 도수치료의 영수증 칸은 영수증 견본으로 확인해야 해요. 복지부 Q25의 'F항'은 병원이 심평원에 내는 청구 명세서의 칸이고, 환자 영수증의 칸이 아니에요. 규칙표에 줄이 없는 항목(예: 5세대 비중증 MRI)은 `not_calculated` + `NCALC_OUT_OF_CALC_RANGE`로 보장 여부만 안내해요.
 
 예시 질문의 계산 결과:
 
@@ -532,10 +562,11 @@ LLM 출력 모양은 두 가지예요.
 | `DraftLayer` | `layer` · `text` | 답변 층과 문장 |
 | | `source_ids` | 프롬프트에 [1]~[k]로 번호를 붙여 넣은 검색 결과 중 근거로 쓴 번호. 흐름이 이 번호를 `Citation`(문서·쪽)으로 바꿔요 |
 | `ExtractedNumbers` | `items` | `ExtractedNumber` 목록. 각 줄은 `param`(규칙 종류), `value`, `source_id`(검색 결과 번호) |
+| `ExtractedInput` | `treatment` · `visit_date_text` · `cost_krw` · `billing_category` · `body_parts` · `disease_text` · `severity_text` · `facility_text` · `insurer_text` · `contract_date_text` · `history_text` · `mentions_inpatient` | 질문 문장에 적힌 것만 뽑아요. 날짜·가입 시기·이력은 적힌 말 그대로(`_text`) 받고 날짜 계산은 코드가 해요. 세대·판은 뽑지 않아요(증권으로만). 화면이 확인받은 뒤 `UserInput`에 채우고 `filled_from_text`에 적어요 |
 
 ### 4.10 정답 `GoldItem`
 
-평가 문항 하나예요(`eval/gold/gold_v0.jsonl`).
+평가 문항 하나예요(`eval/gold/gold_team_v0.jsonl`). 팀 정답은 팀 드라이브 자료(약관 3개·외부기준 5개·분쟁사례 4개·팀원 증권)만으로 만들고, 질문 문장에는 세대를 적지 않아요. 개인이 만든 다른 정답이나 날것 질문 묶음은 `eval/gold/local/`에 두고 저장소에 올리지 않아요.
 
 | 칸 | 형식 | 필수 | 뜻 |
 |---|---|---|---|
@@ -613,7 +644,7 @@ LLM 출력 모양은 두 가지예요.
   "temperature": 0.0,
   "seed": 42,
   "prompt_version": "v0",
-  "schema_version": "0.2"
+  "schema_version": "0.3"
 }
 ```
 
@@ -641,8 +672,9 @@ LLM 출력 모양은 두 가지예요.
 1. 상품명에 판 이름이 있으면(예: `(26.02)`) 그 판을 골라요 → `matched_by=label`
 2. 판 이름이 없으면, 계약일이 판매 기간에 드는 판을 골라요. 재가입했으면 최근 재가입일로 봐요 → `matched_by=sale_period`
 3. 찾은 판이 `supported=false`면 `status=unsupported`, `reason=OOS_VERSION`이에요. **가까운 판으로 대신 답하지 않아요.**
-4. KB가 아니면 `OOS_INSURER`, 1~3세대면 `OOS_GENERATION`이에요(`status=not_found`).
+4. KB가 아니면 `OOS_INSURER`(`status=not_found`), 세대가 1~3이면 `OOS_GENERATION`(`status=unsupported`)이에요. 1~3세대는 판 목록에 판(또는 세대 단위 한 줄, 판매 기간 포함)을 `supported: false`로 넣어 증권만으로 판정해요. 팀 파일에는 1~3세대 판이 없으니 데이터 담당이 KB 상품공시실에서 채워요(10장 15번).
 5. 증권도 상품명·계약일도 없으면 `status=ask`, `ASK_CERTIFICATE`예요.
+7. 상품명의 판 이름이 목록에 없으면 `status=unsupported`, `OOS_VERSION`이에요. 가까운 판으로 대신 답하지 않아요.
 6. 상품명에 판 이름이 없고 판매 기간으로도 못 고르면(판 목록의 `sale_from`·`sale_to`가 비었거나 계약일이 어느 기간에도 안 들면) `status=ask`, `ASK_VERSION_LABEL`이에요. 가까운 판을 추측하지 않아요. 판매 기간은 데이터 담당이 KB 상품공시실의 판매기간 칸으로 채워요(10장 12번).
 
 재가입하면 그 시점에 판매 중인 상품으로 바뀌어요(약관 재가입 조항, 4세대 26.02 PDF p.33). 이번 지원 판은 재가입일이 2029년 이후라 사례가 거의 없지만, 칸은 남겨 둬요.
@@ -906,7 +938,7 @@ LLM 출력 모양은 두 가지예요.
 | `DOSU_MANAGED_BENEFIT` | notice | 7/1 이후 급여(관리급여)로 받은 도수치료는 실손에서 급여로 보상돼요 (금융위 5세대 Q&A 6번) |
 | `DOSU_PERSONAL_NONBENEFIT` | notice | 7/1 이후 비급여 도수치료는 피로회복·체형교정 같은 개인적 필요로 분류돼 실손이 적용되지 않아요. 치료 목적이었다면 병원에 청구 구분을 확인하세요 (복지부 Q7·Q14) |
 | `DOSU_MANAGED_LIMIT` | notice | 관리급여 도수치료는 1일 1회·주 2회·연 15회(예외 24회)까지예요. 넘는 횟수는 병원이 급여로 청구할 수 없어요 |
-| `GEN4_MANAGED_UNCONFIRMED` | notice | 4세대 약관의 관리급여 처리 방식은 공식 문장을 찾지 못했어요 |
+| `MANAGED_UNCONFIRMED` | notice | 관리급여(급여)로 받은 도수치료를 실손이 어떻게 보는지, 팀 자료(약관·복지부 자료)에는 공식 문장이 없어요. 보험사 확인이 필요해요 (5세대는 금융위 5세대 Q&A 6번에 '급여로 보상'이 있지만 팀 자료 밖이라 팀이 채택하면 DOSU_MANAGED_BENEFIT으로 바꿔요) |
 
 #### AskCode 되묻기 코드
 
@@ -947,6 +979,8 @@ LLM 출력 모양은 두 가지예요.
 | `OOS_INPATIENT` | out_of_scope | 입원은 이번 범위 밖이에요 |
 | `OOS_TOPIC` | out_of_scope | 약관과 수집한 기준으로 답할 수 없는 질문이에요 |
 | `NCALC_BENEFIT_OUTPATIENT` | not_calculated | 급여 통원은 보상되지만 금액은 계산하지 않아요 (선택 확장) |
+| `NCALC_MANAGED_UNCONFIRMED` | not_calculated | 관리급여 도수치료의 실손 처리 방식에 공식 문장이 없어 금액을 계산하지 않고 보험사 확인을 안내해요 (팀 README 주의 3) |
+| `NCALC_OUT_OF_CALC_RANGE` | not_calculated | 규칙표에 없는 항목이라 보장 여부만 안내하고 금액은 계산하지 않아요 (예: 규칙 줄이 없는 담보·치료) |
 | `WH_SOURCES_CONFLICT` | withheld | 근거끼리 맞지 않아 답을 보류해요 |
 
 ## 9. 바꾸는 절차
@@ -980,12 +1014,15 @@ LLM 출력 모양은 두 가지예요.
 | 6 | 보상 여부를 모르는 이력 | 보상한 것으로 세고, 몇 회를 그렇게 셌는지 `assumed_paid_count`에 적어 알려 줘요. 남은 횟수를 실제보다 크게 말하지 않으려는 거예요 | `calculate()`의 세는 방법만 바뀌어요 |
 | 7 | 주(week) | 월~일 (복지부 Q10). 금감원 체외충격파 기준은 정의가 없어 같은 방식으로 가정 | `iso_week` 정의를 바꿔요 |
 | 8 | 지원 판 | KB 4세대 24.01·26.02, 5세대 26.07. 나머지 KB 판(5세대 26.05·26.09 포함)은 `supported=false`로 목록에 넣어요 | 5세대 26.05·26.09의 규칙이 26.07과 같다고 확인되면 `supported=true`로 넓히고, 규칙표의 `doc_ids`와 정답을 함께 늘려요 |
-| 9 | 상품코드 | 팀 파일 표지 기준 (v4와 공시 목록이 1씩 달라요) | 데이터 담당이 표지로 확인해 채워요 |
+| 9 | 상품코드 | 팀 메타데이터 기준 24270·25091·25369로 확정했어요 | (끝) |
 | 10 | '연간' | 약관(계약일 기준 1년), 금감원 체외충격파 기준(7/1 이후 첫 치료일부터 1년), 관리급여(회계연도)를 따로 세요 | `CounterStatus`를 묶음마다 따로 둬서 바뀌지 않아요 |
 | 11 | 규칙표 `verified` | 평가 전에 모든 줄을 규칙 담당이 아닌 사람이 원문과 대조해요 | |
-| 12 | 판매 기간 | `PolicyVersion.sale_from`·`sale_to`는 비어 있어요. 데이터 담당이 KB 상품공시실의 판매기간으로 채우기 전까지는 판 이름 없는 증권에 `ASK_VERSION_LABEL`로 되물어요(5장 6번) | 채우면 v4 예시 7(2022년 가입 미지원 판)이 되묻기 없이 `OOS_VERSION`으로 답해요 |
-| 13 | 5세대 중증 3대비급여 | 26.09판 p.85–86 기준으로 규칙표 9줄(`G5_S3NB_*`: 공제 max(3만, 30%), 350만·250만·300만 원, 50회, 최초 10회 뒤 10회 단위)을 넣었어요 | 26.07판 쪽과, p.13 요약표의 '연간 보험가입금액 한도'가 350만 원과 같은지를 팀 파일·증권으로 확인해요 |
-| 14 | 쪽이 없는 문서의 채점 | 문서 단위로 비교해요(7장, 모두 8천 자 이하) | 더 엄하게 하려면 `pages_overlap`에 `article` 비교를 더해요 |
+| 12 | 판매 기간 | 팀 `메타데이터_약관버전.csv`의 세 판은 채웠어요. 그 밖의 KB 판(5세대 26.05·26.09, 4세대 다른 판)은 아직 없어요 | 없는 판의 계약일이 오면 `ASK_VERSION_LABEL`로 되물어요(5장 6번). 데이터 담당이 KB 상품공시실에서 채우면 바로 '지원하지 않는 판'으로 답해요 |
+| 13 | 5세대 중증 3대비급여 | 팀 26.07 파일 p.86(인쇄 84)으로 확인했어요: 공제 max(3만, 30%), 350만·250만·300만 원, 50회, 최초 10회 뒤 10회 단위. 팀원 증권의 가입금액도 350만 원이에요 | (끝) |
+| 14 | 쪽이 없는 문서의 채점 | 문서 단위로 비교해요(7장, 팀 txt는 모두 6천 자 이하) | 더 엄하게 하려면 `pages_overlap`에 `article` 비교를 더해요 |
+| 15 | 1~3세대 판 목록 | 팀 파일에는 4·5세대 3판만 있어요. 약속은 1~5세대를 담을 수 있게 넓혔어요 | 데이터 담당이 KB 상품공시실의 1~3세대 판(판매 기간)을 `supported: false`로 넣어야 증권만으로 '1~3세대라 범위 밖'이라고 답해요. 못 넣으면 그동안은 계약일이 2021-07-01 이전인 증권을 1~3세대로 봐요(4세대 시작일. 팀이 확인) |
+| 16 | 입력 정리 단계 | 질문 문장에서 `ExtractedInput`을 뽑아 화면 확인 뒤 `UserInput`에 채워요(2장 14번). 실험 한 칸으로 켜고 끌 수 있어요 | 끄면 날것 질문은 거의 모두 되묻기로 끝나요(강사 피드백 10/22) |
+| 17 | 정답의 공개 범위 | 저장소에는 팀 드라이브 자료만으로 만든 `gold_team_v0.jsonl`(30문항, 질문에 세대 없음)을 올려요. 개인이 만든 정답·날것 질문은 `eval/gold/local/`에 두고 올리지 않아요 | 팀이 날것 질문 트랙을 쓰기로 하면 `local/`의 것을 팀 자료 기준으로 고쳐 올려요 |
 
 ## 11. 근거 자료
 
@@ -1002,23 +1039,25 @@ LLM 출력 모양은 두 가지예요.
   - 추출 정확도
 - GitHub 협업 가이드: 폴더·브랜치 이름, `data/raw/`·`private/` 규칙
 
-**약관 (대조용 파일)**
-- KB 4세대 26.02판(표지 보종 25092)
-  - 3대비급여 표: PDF p.79
-  - 보상 횟수 예시: p.80
-  - '연간' 정의: p.56
-  - 같은 날 외래+처방은 통원 1회: p.52
-  - 급여 통원 공제 1만/2만 원: p.52
-  - 할인·할증: p.84–85
-- KB 5세대 26.09판(보종 25478)
-  - 담보 구성: p.13–15 (중증 3대비급여는 '연간 보험가입금액 한도 이내에서 50회')
-  - 특별약관1 산정특례: p.80
-  - 중증 3대비급여 <표1>과 10회 주): p.85–86(인쇄 83–84). 근골격계 이학요법·체외충격파 350만 원·50회, 주사 250만 원·50회, MRI 300만 원, 최초 10회 뒤 10회 단위(확인 방법 부가설명 포함). 2026-10-22 확인. 이전 메모의 '26.09판에 10회 문구와 하위 한도 없음'은 틀렸어요
-  - 급여 통원 공제(본인부담률 포함): p.55·57
-  - 비중증 통원 1일당 공제·100일: p.96–97
-  - 1일당 가입금액: p.103
-  - 비중증 보상하지 않는 사항: p.101
-  - '연간' 정의: p.60·91·103
+**팀 드라이브 `rag_4팀_데이터` (2026-10-21, 10/22 저녁에 내려받아 대조)**
+- 약관 3개(PDF 원본): 4세대 24.01(24270, 146쪽), 4세대 26.02(25091, 146쪽), 5세대 26.07(25369, 163쪽). 글자층 한글 비율 81~82%
+- 외부기준 txt 5개: 금감원 체외충격파 분쟁조정기준(시행 7/1)·보도자료(6/24), 금감원 도수치료 분쟁해결기준(1/16), 복지부 관리급여 보도자료(7/1)·급여기준 질의응답(Q1·2·4·7~14 발췌)
+- 분쟁사례 txt 4개: 072·157(비급여 주사료, 3세대 사례), 128(의학적 증거), 099(4세대 할증)
+- 팀원 5세대 증권(보장내용 8쪽, 개인정보 제거): 계약일 2026-07-29, 급여 5천만(통원 회당 20만), 중증 비급여 각 5천만, 중증 3대비급여 350만, 비중증 비급여 각 1천만(통원 일당 20만), 비중증 MRI 200만
+- 메타데이터 csv 3개: 약관버전(판매 기간·상품코드), 외부기준·분쟁사례(기관·발표일·시행일·출처), 약관_검색범위(구간·인쇄 쪽·PDF 쪽·포함 여부)
+
+**약관 쪽 (팀 파일 기준)**
+- KB 4세대 24.01(24270)·26.02(25091): 두 파일 쪽이 같아요
+  - 3대비급여 <표1>과 10회 주): PDF p.79(인쇄 78) · 보상 횟수 예시·④ 1호(치료행위마다 1회): p.80
+  - 비급여 통원 <표1>(3만 원·30%)·연 100회: 상해 p.77, 질병 p.78 · 통원 1회당 20만 원: p.84
+  - 보상하지 않는 사항(단순한 피로): p.83 · 급여 통원 공제·같은 날 외래+처방: p.52–53 · 재가입: p.33
+- KB 5세대 26.07(25369)
+  - 중증 3대비급여 <표1>과 10회 주): p.86(인쇄 84) · 산정특례 ①: p.85
+  - 중증 통원 <표1>(3만 원·30%)·연 100회: 상해 p.83, 질병 p.84
+  - 비중증 통원 1일당 <표1>(5만 원·50%)·연 100일: 상해 p.96, 질병 p.97 · 1일당 20만 원: p.104
+  - 비중증 보상하지 않는 사항: 상해 15·16·17호 p.100, 질병 16·17호 p.101, 18호 p.102
+  - 급여 통원 공제(본인부담률 포함): p.55·57 · 보상하지 않는 사항(단순한 피로): p.91·103
+  - 대조용 26.09판(25478)과 쪽이 같았어요(중증 3대비급여 p.86 등)
 
 **금감원 기준**
 - 체외충격파 분쟁조정기준: 적응증 7개 부위 9개 질환, 연 12회·부위당 6회·주 1회, 동일 회차 1개 부위, 금기증

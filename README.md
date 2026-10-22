@@ -5,9 +5,11 @@
 - [데이터 형식 약속](CONTRACT.md): 정본은 [schemas.py](schemas.py)예요. `python schemas.py`로 자체 점검해요.
 - [워크플로·역할 분담](docs/silson-check-workflow.html): 내려받아 브라우저로 열어요.
 - [에이전트 공용 안내](AGENTS.md): Claude Code·Codex·Copilot 에이전트가 읽는 팀 규칙이에요.
+- [팀 정답 30문항 검수표](eval/gold/gold_team_v0_검수표.md): 정답은 [gold_team_v0.jsonl](eval/gold/gold_team_v0.jsonl)이고 `python eval/gold/build_gold_team_v0.py`로 다시 만들어요. 팀 드라이브 자료만으로 만들었어요. 개인 작업용 정답은 `eval/gold/local/`에 두고 올리지 않아요.
 
 ## 변경 이력
 | 날짜 | 내용 | PR |
 |---|---|---|
+| 2026-10-22 | 데이터 형식 약속 v0.3(세대 1~5, 입력 정리, 규칙표 54줄, 팀 파일 기준 쪽·판매 기간)과 팀 정답 30문항 v0(eval/gold/)을 올리고, .gitignore에 eval/gold/local/을 더함. 코드 이름 변경 [호환 깨짐] 2건 | [#3](https://github.com/JJW000719/LG-CNS-KG-Project-2/pull/3) |
 | 2026-10-22 | 팀 에이전트 공용 안내(AGENTS.md·CLAUDE.md)를 더하고, .gitignore에 CLAUDE.local.md를 더함 | [#2](https://github.com/JJW000719/LG-CNS-KG-Project-2/pull/2) |
 | 2026-10-22 | 데이터 형식 약속 v0.2와 워크플로 페이지를 올리고, .gitignore에 private/·chroma_db/를 더함 | [#1](https://github.com/JJW000719/LG-CNS-KG-Project-2/pull/1) |

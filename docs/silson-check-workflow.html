@@ -254,10 +254,10 @@ footer.src ul { margin: 0; padding-left: 18px; display: flex; flex-direction: co
 <div class="wrap">
 
   <header class="top">
-    <p class="eyebrow">미니프로젝트 2 · 제안안 · 2026년 10월 22일 기준 · 데이터 형식 약속 v0.2</p>
+    <p class="eyebrow">미니프로젝트 2 · 제안안 · 2026년 10월 22일 저녁 기준 · 사전기획서 v7 · 약속 v0.3 · 팀 정답 v0</p>
     <h1>실손Check 워크플로와 역할 분담</h1>
-    <p class="lead">질문 하나가 시스템을 지나가는 길, 역할 사이에 넘겨주는 데이터, 10월 29일 발표까지의 일정을 한 장에 모았어요. 역할 배정과 맨 아래 ‘팀이 정할 것’은 팀이 결정해요.</p>
-    <p class="basis">기준 자료: 팀 사전기획서 v4 · v4 검토 메모 · GitHub 협업 가이드 · 데이터 형식 약속 v0.2(<code>CONTRACT.md</code>·<code>schemas.py</code>) · 금융위원회·보건복지부 원문 대조</p>
+    <p class="lead">질문 하나가 시스템을 지나가는 길, 역할 사이에 넘겨주는 데이터, 발표(10/29. 회의 문서에는 11/2로 적혀 있어 확인이 필요해요)까지의 일정을 한 장에 모았어요. 역할 배정과 맨 아래 ‘팀이 정할 것’은 팀이 결정해요.</p>
+    <p class="basis">기준 자료: 팀 사전기획서 v7(10/22)과 검토 메모 · 역할 분담·추가 자료 회의 문서(10/22) · 강사 피드백(10/22) · GitHub 협업 가이드 · 데이터 형식 약속 v0.3(<code>CONTRACT.md</code>·<code>schemas.py</code>) · 팀 드라이브 rag_4팀_데이터(약관 3개·외부기준 5개·분쟁사례 4개·증권·메타데이터 csv 3개) 대조</p>
     <nav class="toc" aria-label="이 페이지의 구성">
       <a href="#flow">질문 흐름</a>
       <a href="#roles">역할 4개</a>
@@ -275,7 +275,7 @@ footer.src ul { margin: 0; padding-left: 18px; display: flex; flex-direction: co
     </div>
     <div>
       <h3>견본 먼저</h3>
-      <p>완성본을 기다리지 않게, 만드는 사람이 첫날 작은 견본을 먼저 넘겨요. 조문 조각 10개, 정답 5문항, 계산 결과 5개예요.</p>
+      <p>완성본을 기다리지 않게, 만드는 사람이 첫날 작은 견본을 먼저 넘겨요. 조문 조각 10개, 정답 5문항, 계산 결과 5개예요. 팀 정답 30문항 v0은 이미 있어요(<code>eval/gold/gold_team_v0.jsonl</code>, 질문에 세대 없음, 팀 자료만 사용).</p>
     </div>
     <div>
       <h3>10/23에 범위 확정</h3>
@@ -286,7 +286,7 @@ footer.src ul { margin: 0; padding-left: 18px; display: flex; flex-direction: co
   <section id="flow">
     <div class="sec-head">
       <h2>질문 하나가 지나가는 길</h2>
-      <p>예시 질문(사전기획서 v4 9.1의 세 번째 예시): <q>2026년 3월에 가입한 4세대 실손인데, 9월에 체외충격파 1회 12만 원을 냈고 올해 3번째예요. 얼마 받나요?</q></p>
+      <p>예시 질문(사전기획서 v7 9.1의 세 번째 예시, 정답 Q07): <q>[증권: KB 4세대 26.02, 2026년 3월 가입] 9월에 체외충격파 1회 12만 원을 냈고 올해 3번째예요. 얼마 받나요?</q> v7대로 질문 문장에는 세대를 적지 않고 증권으로 판을 골라요. 세대를 모르는 사용자도 같은 길을 지나가요.</p>
     </div>
     <ul class="legend" aria-label="그림 읽는 법">
       <li><span class="sw eval"></span>평가·화면</li>
@@ -407,7 +407,7 @@ footer.src ul { margin: 0; padding-left: 18px; display: flex; flex-direction: co
           <rect class="bx eval store" x="36" y="424" width="184" height="60" rx="8"/>
           <text class="t1" x="48" y="445">정답 30문항</text>
           <text class="t2" x="48" y="462">질문·입력·기대 답·정답 쪽</text>
-          <text class="t3" x="48" y="477">gold_v0.jsonl</text>
+          <text class="t3" x="48" y="477">gold_team_v0.jsonl</text>
 
           <rect class="bx eval" x="280" y="424" width="184" height="60" rx="8"/>
           <text class="t1" x="292" y="445">위 흐름에 넣기</text>
@@ -465,7 +465,7 @@ footer.src ul { margin: 0; padding-left: 18px; display: flex; flex-direction: co
           <span class="path">data/ · 브랜치 예 data/kb-pdf-parse</span>
         </header>
         <ul class="jobs">
-          <li>팀 약관 3개(5세대 26.07, 4세대 26.02·24.01)와 기준 원문을 <code>data/raw/</code>에 올리고 판 목록을 만들어요. 판마다 PDF 쪽과 인쇄 쪽의 차이와 판매 기간도 적어요. 판매 기간이 비어 있으면 판 이름이 없는 증권은 되묻기(<code>ASK_VERSION_LABEL</code>)로 가요.</li>
+          <li>팀 약관 3개(5세대 26.07, 4세대 26.02·24.01)와 기준 원문을 <code>data/raw/</code>에 올리고 판 목록을 만들어요. 판마다 PDF 쪽과 인쇄 쪽의 차이와 판매 기간도 적어요. 판매 기간이 비어 있으면 판 이름이 없는 증권은 되묻기(<code>ASK_VERSION_LABEL</code>)로 가요. 1~3세대 판도 세대 판정용으로 목록에 넣는 안은 ‘팀이 정할 것’ 10번이에요.</li>
           <li>PDF 글자를 뽑아 조문 단위로 자르고 꼬리표(판·문서 층·조·항·쪽·시행일)를 붙여요. 2단 쪽, 표, 5세대의 깨진 항 번호를 처리해요.</li>
           <li>별칭 사전을 만들어요. 예: 도수 → 도수치료 → 근골격계 이학요법치료(5세대 약관의 이름).</li>
           <li>증권에서 4항목을 뽑고 개인정보를 가려요. 실패하면 양식 입력으로 넘겨요. 영수증 견본에서 관리급여 도수치료가 어느 칸에 찍히는지도 확인해요.</li>
@@ -529,11 +529,12 @@ footer.src ul { margin: 0; padding-left: 18px; display: flex; flex-direction: co
           <span class="path">eval/ · app/ · 브랜치 예 app/result-page</span>
         </header>
         <ul class="jobs">
-          <li>정답 30문항을 검수해요. 초안의 쪽 번호와 금액을 팀 약관 파일로 다시 확인하는 게 핵심이에요. 금액 10문항은 규칙 담당이 아닌 2명이 따로 계산해 맞춰요.</li>
+          <li>팀 정답 30문항 v0(<code>eval/gold/gold_team_v0.jsonl</code>, 팀 드라이브 자료만 사용, 검수표 포함)을 검수해요. 세대를 모르는 사용자 문항(Q19·Q26)과 세대를 잘못 말하는 문항(Q20)이 들어 있어요. 초안의 쪽 번호와 금액을 팀 약관 파일로 다시 확인하는 게 핵심이에요. 금액 10문항은 규칙 담당이 아닌 2명이 따로 계산해 맞춰요.</li>
           <li>채점 코드: Hit@5·MRR·금액 일치·인용 정확도·버전 정확도. 근거 충실도는 10문항을 사람이 채점해요.</li>
           <li>실험을 돌리고 기록표를 채워요(Baseline 0 → 최종).</li>
           <li>Streamlit 화면: 증권 올리기 → 진료 정보 양식 → 3층 답변과 원문 보기. 질문·질환명은 <code>mask_pii()</code>로 가린 뒤 <code>pii_masked=true</code>로 넘겨요.</li>
           <li>실험 기록(<code>eval/runs/</code>)에는 정답 문항 같은 합성 입력만 남겨요. 실제 사용자의 진료 정보는 저장하지 않아요.</li>
+          <li>(강사 피드백) 날것 질문 트랙: 지식인 말투의 질문 10개(<code>eval/gold/local/gold_raw_v0.jsonl</code>, Q31~Q40. 팀이 채택하면 팀 자료 기준으로 고쳐 올려요)를 증권·양식 없이 넣어 되묻기와 범위 판정만 채점해요. 본 평가 30문항과 따로 기록해요.</li>
         </ul>
         <dl>
           <div><dt>받아요</dt><dd><code>Answer</code> ← 검색 · <code>CalcResult</code> ← 규칙</dd></div>
@@ -546,15 +547,15 @@ footer.src ul { margin: 0; padding-left: 18px; display: flex; flex-direction: co
       </article>
 
     </div>
-    <p class="note">약속 문서 v0.2(<code>CONTRACT.md</code>·<code>schemas.py</code>)는 준비됐어요(자체 점검 통과). 정답 30문항 초안은 정재우가 이어서 써서 공유하고, 각 담당이 자기 칸을 검수해요.</p>
+    <p class="note">약속 문서 v0.3(<code>CONTRACT.md</code>·<code>schemas.py</code>)과 팀 정답 30문항 v0(<code>gold_team_v0.jsonl</code>)이 준비됐어요(자체 점검 통과, 쪽 번호·판매 기간은 팀 드라이브 파일로 확인). 각 담당이 검수표의 ‘검수 때 볼 것’부터 봐요.</p>
   </section>
 
   <section id="schedule">
     <div class="sec-head">
-      <h2>일정 (10/22 ~ 10/29)</h2>
+      <h2>일정 (10/22 ~ 10/29 · 발표일이 11/2면 10/29~30은 실험·리허설)</h2>
       <p>오후 프로젝트 시간 기준이에요. 색 글씨 화살표(예: <span class="to search">→ 검색</span>)는 그날 그 역할에 넘겨주는 것이에요.</p>
     </div>
-    <p class="prep"><b>준비 (10/21~22)</b>팀장이 저장소를 만들고 초대해요(가이드 2장). 데이터 형식 약속 v0.2는 준비됐고, 정재우가 정답 대표 5문항을 이어서 공유해요. 사전기획서 v4의 고칠 곳 3개(관리급여 도수치료, 부지급률 14.07%, Baseline 1)를 반영해요.</p>
+    <p class="prep"><b>준비 (10/21~22)</b>팀장이 저장소를 만들고 초대해요(가이드 2장). 데이터 형식 약속 v0.3과 팀 정답 v0은 준비됐어요. 사전기획서는 v7이 최신이고, 남은 고칠 곳은 관리급여 5세대 공식 답(금융위 Q&amp;A 6번)·Baseline 1 토큰·지표 3개(버전 정확도·층 혼동·추출 정확도)예요.</p>
     <div class="tbl-wrap">
       <table class="tbl stack sched">
         <colgroup><col class="rh"><col><col><col><col><col><col></colgroup>
@@ -623,7 +624,7 @@ footer.src ul { margin: 0; padding-left: 18px; display: flex; flex-direction: co
   <section id="data">
     <div class="sec-head">
       <h2>역할 사이에 넘겨주는 데이터</h2>
-      <p>모양은 <code>CONTRACT.md</code>(설명)와 <code>schemas.py</code>(코드) 한 곳에서 정해요. 아래는 뼈대이고, 칸 이름과 코드 목록 전체는 약속 문서 초안 v0.1에 있어요.</p>
+      <p>모양은 <code>CONTRACT.md</code>(설명)와 <code>schemas.py</code>(코드) 한 곳에서 정해요. 아래는 뼈대이고, 칸 이름과 코드 목록 전체는 약속 문서 v0.3에 있어요.</p>
     </div>
     <div class="tbl-wrap">
       <table class="tbl stack">
@@ -690,7 +691,7 @@ footer.src ul { margin: 0; padding-left: 18px; display: flex; flex-direction: co
           <tr>
             <th scope="row"><code>GoldItem</code><span class="sub">정답</span></th>
             <td data-label="무엇">채점 기준</td>
-            <td data-label="칸 예">질문, 세션 입력, 기대 금액, 정답 조항, 문항 유형, 치료 태그</td>
+            <td data-label="칸 예">질문(세대 없음), 증권·세션 입력, 기대 금액, 정답 조항, 문항 유형, 치료 태그</td>
             <td data-label="만드는 역할"><span class="chip eval">평가</span></td>
             <td data-label="쓰는 역할"><span class="chips"><span class="chip o all">모두</span></span></td>
           </tr>
@@ -710,7 +711,7 @@ footer.src ul { margin: 0; padding-left: 18px; display: flex; flex-direction: co
 
     <div class="pair">
       <figure class="codefig">
-        <figcaption>예시 질문이 규칙·계산에 들어가고 나오는 모양 (약속 v0.2)</figcaption>
+        <figcaption>예시 질문이 규칙·계산에 들어가고 나오는 모양 (약속 v0.3)</figcaption>
 <pre><code><span class="cm"># CalcInput: 흐름 → 규칙·계산</span>
 calc_input = {
     "doc_id": "KB_4G_2602",            <span class="cm"># 판 고르기 결과</span>
@@ -775,7 +776,7 @@ calc_result = {
   <section id="decide">
     <div class="sec-head">
       <h2>팀이 정할 것</h2>
-      <p>사전기획서 v4와 지금까지 확인한 내용이 다른 곳이에요. 권고를 적어 두었지만 결정은 팀이 해요. 약속 문서가 가정한 것 14개 전체는 <code>CONTRACT.md</code> 10장에 있어요.</p>
+      <p>사전기획서 v4와 지금까지 확인한 내용이 다른 곳이에요. 권고를 적어 두었지만 결정은 팀이 해요. 약속 문서가 가정한 것 17개 전체는 <code>CONTRACT.md</code> 10장에 있어요.</p>
     </div>
     <div class="tbl-wrap">
       <table class="tbl stack dec">
@@ -811,7 +812,7 @@ calc_result = {
             <th scope="row">5. 7/1 이후 도수치료</th>
             <td data-label="v4에 적힌 것">4·5세대 모두 ‘보험사 확인 필요’</td>
             <td data-label="권고" class="rec">5세대는 ‘급여로 보상’이라고 안내해요(금융위 5세대 Q&amp;A 6번). 4세대는 공식 문장이 없어 ‘확인 불가’로 둬요. 비급여로 받았다면 실손이 적용되지 않는다고 안내하고 병원 확인을 권해요(복지부 Q7·Q14).</td>
-            <td data-label="이유" class="why">5세대 금액(1회 약 2,090원, 영수증의 원 단위 절사에 따라 조금 달라요)까지 내려면 의료기관 종류와 영수증의 급여 금액이 더 필요해요. 중간 점검 뒤 여유가 있으면 해요.</td>
+            <td data-label="이유" class="why">5세대 금액(1회 약 2,090원, 영수증의 원 단위 절사에 따라 조금 달라요)까지 내려면 의료기관 종류와 영수증의 급여 금액이 더 필요해요. 중간 점검 뒤 여유가 있으면 해요. 금융위 Q&amp;A 파일은 <code>실손Check_추가자료/선택6</code>에 있어요(v7 7장 데이터 목록에는 아직 없음).</td>
           </tr>
           <tr>
             <th scope="row">6. 중간 점검에서 줄일 것</th>
@@ -822,20 +823,38 @@ calc_result = {
           <tr>
             <th scope="row">7. 정답 30문항 구성</th>
             <td data-label="v4에 적힌 것">금액 10 · 확인 불가 2 · 보장 5 · 버전 3 · 층/경계 4 · 되묻기 3 · 거절 3</td>
-            <td data-label="권고" class="rec">v4 구성을 따르고 치료 종류는 태그로 붙여요. 5세대 도수 문항은 ‘보장 여부’로 옮기고, 빈 ‘확인 불가’ 자리는 v4 예시 4(두 부위 중 어느 부위 한도에서 빼는지)로 채워요.</td>
+            <td data-label="권고" class="rec">정답 초안 v0이 이 구성(10·2·5·3·4·3·3)으로 있어요. 5세대 관리급여 도수(Q01)는 금액 문항으로 두었고, 5번 결정에 따라 ‘보장 여부’로 바꿀 수 있어요. 확인 불가 2개는 4세대 관리급여(Q12)와 두 부위(Q11)예요.</td>
             <td data-label="이유" class="why">보험료 인상 질문은 약관의 할인·할증 조항으로 답할 수 있어요. 거절 문항에서 빼고 다른 범위 밖 질문으로 바꿔요.</td>
           </tr>
           <tr>
             <th scope="row">8. 판 목록의 판매 기간</th>
             <td data-label="v4에 적힌 것">없음</td>
-            <td data-label="권고" class="rec">데이터 담당이 KB 상품공시실의 판매기간으로 채워요. 채우기 전에는 판 이름이 없는 증권에 되물어요(<code>ASK_VERSION_LABEL</code>).</td>
+            <td data-label="권고" class="rec">팀 <code>메타데이터_약관버전.csv</code>의 세 판(24.01·26.02·26.07)은 채웠어요. 그 밖의 KB 판은 데이터 담당이 KB 상품공시실에서 채우고, 그 전에는 판 이름이 없는 증권에 되물어요(<code>ASK_VERSION_LABEL</code>).</td>
             <td data-label="이유" class="why">가까운 판을 짐작해 답하면 버전 혼동이 생겨요. 채우고 나면 v4 예시 7(2022년 가입, 지원하지 않는 판)에 바로 ‘지원하지 않는 판’이라고 답할 수 있어요.</td>
           </tr>
           <tr>
             <th scope="row">9. 5세대 중증 3대비급여 한도</th>
             <td data-label="v4에 적힌 것">금액 문항 1개(5세대 중증)</td>
-            <td data-label="권고" class="rec">26.09판 기준으로 공제 max(3만, 30%), 350만 원·50회, 최초 10회 뒤 10회 단위 확인을 규칙표에 넣었어요. 팀 26.07판과 증권으로 다시 확인해요.</td>
+            <td data-label="권고" class="rec">팀 26.07 파일 p.86으로 확인했어요: 공제 max(3만, 30%), 350만 원·50회, 최초 10회 뒤 10회 단위. 팀원 증권의 가입금액도 350만 원이에요.</td>
             <td data-label="이유" class="why">같은 약관의 요약표(26.09판 p.13)는 ‘연간 보험가입금액 한도’라고 써서, 350만 원이 가입금액과 같은지 확인이 필요해요.</td>
+          </tr>
+          <tr>
+            <th scope="row">10. 세대를 모르는 사용자와 1~3세대</th>
+            <td data-label="v4에 적힌 것">1~3세대는 범위 밖(거절 문항)</td>
+            <td data-label="권고" class="rec">약속 v0.3에서 <code>generation</code>을 1~5로 넓혔어요. 데이터 담당이 KB 상품공시실의 1~3세대 판(판매 기간)을 <code>supported=false</code>로 넣으면 증권만으로 세대를 판정하고 ‘범위 밖’으로 안내해요. 못 넣으면 그동안은 계약일 2021-07-01 이전을 1~3세대로 봐요(팀 확인).</td>
+            <td data-label="이유" class="why">지금 약속은 4·5세대만 담을 수 있어 1~3세대를 알아볼 규칙이 없어요(정답 Q30). v7의 ‘세대를 몰라도 됨’을 지키려면 어느 세대 증권이든 판정이 돼야 해요.</td>
+          </tr>
+          <tr>
+            <th scope="row">11. 발표일</th>
+            <td data-label="v4에 적힌 것">10/29(목)</td>
+            <td data-label="권고" class="rec">회의 문서의 11/2(월)이 맞는지 확인하고, 맞으면 10/29~30을 실험 2·3과 리허설에 써요.</td>
+            <td data-label="이유" class="why">이틀 차이가 실험 범위를 바꿔요.</td>
+          </tr>
+          <tr>
+            <th scope="row">12. 날것 질문 트랙(강사 피드백)</th>
+            <td data-label="v4에 적힌 것">없음</td>
+            <td data-label="권고" class="rec">지식인 말투 질문 10개(Q31~Q40)를 증권 없이 넣어 되묻기·범위 판정을 채점하고, 자연어에서 치료·날짜·금액·영수증 칸을 뽑는 ‘입력 정리’ 단계(구조화 출력)를 실험 한 칸으로 더해요.</td>
+            <td data-label="이유" class="why">실제 질문은 세대·증권·날짜가 없고 말투가 거칠어요. 되묻기가 1~3개로 끝나면 쓸 만하고, 모든 질문에 되묻기만 나오면 도움이 안 돼요. 금액은 증권 없이는 못 내니 ‘보장 여부·주의점’ 답의 품질을 봐요.</td>
           </tr>
         </tbody>
       </table>
@@ -845,7 +864,8 @@ calc_result = {
   <footer class="src">
     <p><b>근거</b></p>
     <ul>
-      <li>팀 사전기획서 v4(2026-10-21)와 v4 검토 메모</li>
+      <li>팀 사전기획서 v7(2026-10-22)과 검토 메모, 역할 분담·추가 자료 회의 문서(10/22), 강사 피드백(10/22: 실제 작동 가능성, 지식인식 질문)</li>
+      <li>팀 정답 v0(<code>eval/gold/gold_team_v0.jsonl</code>: 팀 드라이브 자료만으로 만든 30문항, 모두 draft, 2026-10-22). 개인 작업용 정답·날것 질문은 <code>eval/gold/local/</code>(저장소에 안 올림)</li>
       <li>데이터 형식 약속 v0.2(<code>CONTRACT.md</code>·<code>schemas.py</code>, 2026-10-22): 자체 점검 Python 3.12·3.14 통과, langchain-chroma 필터 8가지 실측, gpt-4o-mini 실제 호출 2회(구조화 출력 strict 파싱 성공)</li>
       <li><a href="https://claude.ai/artifact/6j8touTrGQpvPgUbFNQH26" target="_blank" rel="noopener">GitHub 협업 가이드</a>: 폴더·브랜치 이름, <code>data/raw/</code>·<code>private/</code> 규칙</li>
       <li>금융위원회 「5세대 실손보험 출시」 Q&amp;A(2026-05-06) 6·11번</li>

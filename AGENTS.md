@@ -4,7 +4,7 @@
 
 ## 프로젝트
 
-- **실손Check:** KB손해보험 실손 약관과 금감원·복지부·금융위 기준을 근거로, 통원 치료의 예상 보험금과 주의점을 근거 쪽과 함께 알려 주는 RAG 서비스예요.
+- **실손Check:** KB손해보험 실손 약관과 금감원·복지부 기준을 근거로, 통원 치료의 예상 보험금과 주의점을 근거 쪽과 함께 알려 주는 RAG 서비스예요. 근거 자료는 `data/raw/`(팀 드라이브 `rag_4팀_데이터` 구조 그대로)에 있는 것만 써요. 금융위 5세대 Q&A는 팀 자료에 없어 채택 전이에요(`CONTRACT.md` 10장 4번).
   - 약관: 4세대 24.01·26.02판, 5세대 26.07판
   - LG CNS KG 과정 2차 미니프로젝트, 4명, 발표 2026-10-29
 - **답변은 3층이에요.**
@@ -16,7 +16,8 @@
 
 1. `CONTRACT.md` 0장·2장: 데이터 형식 약속이에요. 기록 모양의 정본은 `schemas.py`예요.
 2. `docs/silson-check-workflow.html`: 질문 흐름, 역할, 일정이에요.
-3. 이어서 하는 작업이면 관련 PR 본문(`gh pr view <번호>`): 지난 작업의 이유와 확인 방법이 있어요.
+3. `eval/gold/gold_team_v0_검수표.md`: 팀 정답 30문항이에요. 정답 JSONL은 손으로 고치지 않고 `eval/gold/build_gold_team_v0.py`를 고쳐 다시 만들어요. `eval/gold/local/`은 개인 작업용이라 커밋하지 않아요.
+4. 이어서 하는 작업이면 관련 PR 본문(`gh pr view <번호>`): 지난 작업의 이유와 확인 방법이 있어요.
 
 ## 폴더와 담당
 
@@ -41,6 +42,7 @@
 4. **개인정보**
    - 증권 원본과 영수증은 `private/`에만 둬요.
    - 질문 문장은 `mask_pii()`로 가린 뒤에만 LLM에 보내요.
+   - 질문 문장에서 뽑은 값(`ExtractedInput`)은 사용자가 화면에서 확인한 뒤에만 `UserInput`에 채워요. 세대·판은 문장에서 뽑지 않고 증권으로만 정해요.
    - 실험 기록에는 합성 입력만 남겨요.
    - `.env`와 API 키는 커밋하지 않아요.
 5. **LLM 호출은 비용이 들어요.**
@@ -65,7 +67,9 @@
 ```bash
 python schemas.py                          # 데이터 형식 자체 점검
 python schemas.py --codebook               # 코드표
-python schemas.py --json-schema AnswerDraft  # LLM 구조화 출력 스키마
+python schemas.py --json-schema AnswerDraft  # LLM 구조화 출력 스키마 (ExtractedInput·ExtractedNumbers도 같은 방법)
+python schemas.py --sync-contract           # 코드표·규칙표 예시를 바꿨을 때 CONTRACT.md 다시 채우기
+python eval/gold/build_gold_team_v0.py      # 팀 정답 다시 만들기(검증 포함)
 gh pr view <번호>                           # 지난 작업의 이유와 확인 방법
 ```
 

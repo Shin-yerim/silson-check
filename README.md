@@ -21,6 +21,7 @@ python schemas.py      # "문제 없음"이 나오면 준비 끝
 ## 변경 이력
 | 날짜 | 내용 | PR |
 |---|---|---|
+| 2026-10-23 | **약속 v0.5**(입력 정리 칸): ExtractedInput에 질병 코드 disease·주제 밖 off_topic, UserInput에 확인된 off_topic(참이면 answer()가 OOS_TOPIC으로 답함, 구현은 검색 담당). 횟수 현황은 기간 코드로 답변 층을 나눔(약관 보험연도 ① · 금감원·복지부 ②, #19 구현에 맞춤). CONTRACT 10장 16·20번 정정, 22번(주제 밖 판단) 추가 | [#20](https://github.com/JJW000719/LG-CNS-KG-Project-2/pull/20) |
 | 2026-10-23 | data/raw/외부기준/에 금융위 5세대 실손 출시 Q&A PDF(2026-05-06, 원본 그대로) 추가, data/raw/README.txt와 외부기준 메타데이터에 한 줄. CONTRACT 10장 4번 '채택 전' → 팀 채택. 문서 목록·조각은 데이터 담당 | (main 직접 반영) |
 | 2026-10-23 | 팀 정답 Q17 입력에 disease="simple_fatigue"(약속 v0.4)를 넣고 다시 만듦. 화면 임시 흐름 기준 정답 일치 29/30(남은 Q28은 범위 밖 주제 판정) | (main 직접 반영) |
 | 2026-10-23 | 별칭 사전 data/processed/aliases.csv(34줄: 도수→도수치료·5세대 근골격계 이학요법치료, 충격파, 증식, 주사, 초음파, 같은 날, 두 부위, 번, 피로 등)와 점검 data/check_aliases.py·테스트 data/test_aliases.py. 팀 정답 필수 근거 BM25 Hit@5 9/23 → 20/23(놓친 문항 없음) | [#16](https://github.com/JJW000719/LG-CNS-KG-Project-2/pull/16) |

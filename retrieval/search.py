@@ -1,18 +1,33 @@
+"""검색 (검색·답변 담당). 입구는 search(query, doc_id, visit_date, config) (CONTRACT.md 3장 4단계).
+
+- 필터: 약관은 판(doc_id)으로, 기준·안내는 시행일로 거른다. 파이썬 쪽은 schemas.chunk_passes(),
+  Chroma 쪽은 schemas.chroma_where()를 쓰고, 벡터 결과가 파이썬 필터 밖이면 오류를 낸다.
+- BM25(Kiwi) + 벡터(Chroma 영구 색인) + RRF Hybrid. BM25 토큰·인덱스 캐시는 그대로 쓴다.
+- 벡터 색인은 chroma_db/index/에 모델별 컬렉션으로 저장하고, chunks.jsonl이 바뀌면 다시 만든다.
+"""
+
 import hashlib
+import json
 from collections import OrderedDict
 from datetime import date
+from pathlib import Path
 
 from kiwipiepy import Kiwi
 from rank_bm25 import BM25Okapi
 
-from schemas import Chunk, RetrievedChunk, ExperimentConfig
+from schemas import (
+    AliasRow, Chunk, ExperimentConfig, RetrievedChunk, chroma_where, chunk_passes, load_aliases, read_jsonl,
+)
 
 import chromadb
 
-from pathlib import Path
-from schemas import read_jsonl
+from retrieval.embeddings import DEFAULT_EMBEDDING, SERVICE_EMBEDDING, embed_chunks, get_embedding_model
 
-from retrieval.embeddings import DEFAULT_EMBEDDING, embed_chunks, get_embedding_model
+ROOT = Path(__file__).resolve().parents[1]
+CHUNKS_PATH = ROOT / "data" / "processed" / "chunks.jsonl"
+ALIASES_PATH = ROOT / "data" / "processed" / "aliases.csv"
+INDEX_DIR = ROOT / "chroma_db" / "index"  # .gitignore의 chroma_db/ 아래라 커밋되지 않음
+SUPPORTED_RETRIEVAL = ("bm25", "vector", "hybrid")
 
 
 
@@ -80,53 +95,25 @@ def clear_bm25_cache() -> None:
     _token_cache.clear()
     _bm25_cache.clear()
 
-# 검색하기 전에 유효하지 않운 문서 제외
-# 주의해야할 점: 현재는 시행일이 없는 문서를 포함하도록 함. 
-# 실제 프로젝트에서는 시행일이 없는 공공 기준을 무조건 유효하다고 판단하면 안되므로 
-# 데이터 담당자와 누락값 처리 규칙을 확정해야됨
+# 검색하기 전에 판·시행일 필터를 통과하지 못한 문서를 뺀다.
+# 규칙은 schemas.chunk_passes() 하나만 쓴다(CONTRACT.md 6장): 약관은 판으로만, 기준·안내는 진료일이
+# effective_from~effective_to 안일 때만, 사례는 날짜로 거르지 않는다. 시행일이 비어 있으면 통과한다.
 def filter_chunks(
         chunks: list[Chunk],
-        doc_id: str,
-        visit_date: date,
+        doc_id: str | None,
+        visit_date: date | None,
         version_filter: bool = True, # 선택한 보험 약관 판만 검색
         date_filter: bool = True,    # 진료일에 유효한 기준 문서만 검색
+        layers: list[str] | None = None,  # None이면 문서 층으로는 거르지 않음
         ) -> list[Chunk]:
-    """약관 판과 진료일 기준으로 검색 대상 필터링."""
+    """약관 판과 진료일 기준으로 검색 대상 필터링 (schemas.chunk_passes)."""
 
-    filtered = []
-
-    for chunk in chunks:
-        # 1. 보험 약관은 선택된 판만 사용
-        # and를 사용해서 두 조건이 모두 참일 때만 약관 판 검색
-        if version_filter and chunk.layer == "policy":
-            if chunk.doc_id != doc_id:
-                continue
-
-        # 2. 시행일이 있는 문서는 진료일과 비교
-        # 적용 시작일 확인
-        if date_filter and chunk.effective_from is not None:
-            effective_date = chunk.effective_from
-
-            if isinstance(effective_date, str):
-                effective_date = date.fromisoformat(effective_date)
-
-            if effective_date > visit_date:
-                continue
-
-        # 3. 적용 종료일 확인
-        if chunk.effective_to is not None:
-            end_date = chunk.effective_to
-
-            if isinstance(end_date, str):
-                end_date = date.fromisoformat(end_date)
-
-            if end_date < visit_date:
-                continue
-
-        filtered.append(chunk)
-
-    return filtered
-
+    f_doc = doc_id if version_filter else None
+    f_date = visit_date if date_filter else None
+    return [
+        chunk for chunk in chunks
+        if chunk_passes(chunk, f_doc, f_date, layers if layers is not None else [chunk.layer])
+    ]
 
 
 def bm25_search(
@@ -167,6 +154,7 @@ def bm25_search(
             doc_id = chunk.doc_id,
             layer = chunk.layer,
             page_pdf=chunk.page_pdf,
+            page_pdf_end=chunk.page_pdf_end,
             score = float(scores[i]),
         )
         results.append(result)
@@ -209,18 +197,87 @@ def build_vector_index(
     return collection
 
 
+# ---- 영구 벡터 색인 (chroma_db/index/) ----
+# 모델마다 컬렉션을 따로 둬서 차원이 다른 벡터가 섞이지 않게 한다.
+# 컬렉션 메타데이터에 청크 지문(chunk_id·본문·메타데이터의 해시)을 적어 두고, chunks.jsonl이 바뀌면 다시 만든다.
+# 다시 만들 때도 문서 벡터는 임베딩 캐시(embeddings.EmbeddingCache)에서 가져와 바뀐 청크만 새로 임베딩한다.
+_index_cache: dict[tuple, tuple[str, object]] = {}
+
+
+def chunks_fingerprint(chunks: list[Chunk]) -> str:
+    h = hashlib.sha256()
+    for chunk in chunks:
+        h.update(chunk.chunk_id.encode("utf-8"))
+        h.update(_text_key(chunk.text).encode("ascii"))
+        h.update(json.dumps(chunk.to_chroma_metadata(), sort_keys=True, ensure_ascii=False).encode("utf-8"))
+    return h.hexdigest()
+
+
+def index_collection_name(embedding_model: str) -> str:
+    return f"silson_{embedding_model}"
+
+
+def get_vector_index(embedding_model: str = SERVICE_EMBEDDING, chunks: list[Chunk] | None = None):
+    """전체 청크의 영구 Chroma 컬렉션. 지문이 같으면 다시 쓰고, 다르면 다시 만든다."""
+
+    chunks = load_chunks() if chunks is None else chunks
+    fingerprint = chunks_fingerprint(chunks)
+    cache_key = (str(INDEX_DIR), embedding_model)
+    cached = _index_cache.get(cache_key)
+    if cached and cached[0] == fingerprint:
+        return cached[1]
+
+    client = chromadb.PersistentClient(path=str(INDEX_DIR))
+    name = index_collection_name(embedding_model)
+    try:
+        collection = client.get_collection(name)
+    except Exception:
+        collection = None  # 처음 만드는 색인
+
+    meta = (collection.metadata or {}) if collection is not None else {}
+    if collection is None or meta.get("chunks_sha") != fingerprint or collection.count() != len(chunks):
+        if collection is not None:
+            client.delete_collection(name)
+        vectors = embed_chunks(chunks, embedding_model)
+        collection = client.create_collection(
+            name=name,
+            embedding_function=None,
+            configuration={"hnsw": {"space": "cosine"}},
+            metadata={"embedding_model": embedding_model, "chunks_sha": fingerprint,
+                      "dim": int(vectors.shape[1]), "n_chunks": len(chunks)},
+        )
+        for start in range(0, len(chunks), 500):
+            batch = chunks[start:start + 500]
+            collection.add(
+                ids=[chunk.chunk_id for chunk in batch],
+                embeddings=vectors[start:start + 500],
+                metadatas=[chunk.to_chroma_metadata() for chunk in batch],
+            )
+
+    _index_cache[cache_key] = (fingerprint, collection)
+    return collection
+
+
 def vector_search(
     query: str,
     chunks: list[Chunk],
     top_k: int = 5,
     embedding_model: str = DEFAULT_EMBEDDING,
+    where: dict | None = None,
 ) -> list[RetrievedChunk]:
-    """ChromaDB를 이용한 벡터 유사도 검색."""
+    """ChromaDB를 이용한 벡터 유사도 검색.
+
+    - where를 주면(search()가 그렇게 부름) 영구 색인에서 chroma_where() 조건으로 찾는다.
+      chunks는 같은 조건을 chunk_passes()로 거른 목록이어야 하고, 결과가 그 밖이면 오류를 낸다.
+      점수는 코사인 유사도(클수록 가까움)다.
+    - where가 없으면 넘겨받은 chunks만으로 임시 컬렉션을 만들어 찾는다(기존 방식, 점수는 거리).
+    """
 
     if not chunks or not query.strip() or top_k <= 0:
         return []
 
-    collection = build_vector_index(chunks, embedding_model)
+    persistent = where is not None
+    collection = get_vector_index(embedding_model) if persistent else build_vector_index(chunks, embedding_model)
 
     # 3. 질문과 의미적으로 가까운 청크 검색 (문서와 같은 모델로 질문 임베딩)
     query_vector = get_embedding_model(embedding_model).embed_query(query)
@@ -229,6 +286,7 @@ def vector_search(
         query_embeddings=[query_vector],
         n_results=min(top_k, len(chunks)),
         include=["distances"],
+        **({"where": where} if persistent else {}),
     )
 
     # 4. 검색된 ID로 원본 Chunk 찾기
@@ -240,7 +298,11 @@ def vector_search(
     retrieved = []
 
     for rank, chunk_id in enumerate(results["ids"][0], start=1):
+        if chunk_id not in chunk_map:
+            # chroma_where와 chunk_passes가 다르게 걸렀다는 뜻이라 조용히 넘기지 않는다
+            raise RuntimeError(f"Chroma 필터와 파이썬 필터 결과가 달라요: {chunk_id}")
         chunk = chunk_map[chunk_id]
+        distance = float(results["distances"][0][rank - 1])
 
         retrieved.append(
             RetrievedChunk(
@@ -249,7 +311,8 @@ def vector_search(
                 doc_id=chunk.doc_id,
                 layer=chunk.layer,
                 page_pdf=chunk.page_pdf,
-                score=float(results["distances"][0][rank - 1]),
+                page_pdf_end=chunk.page_pdf_end,
+                score=1.0 - distance if persistent else distance,
             )
         )
 
@@ -260,8 +323,9 @@ def hybrid_search(
         query: str, 
         chunks: list[Chunk],
         top_k:int = 5,
-        embedding_model: str = DEFAULT_EMBEDDING,) -> list[RetrievedChunk]:
-    """BM25 + Vector 검색 결과를 RRF로 결합."""
+        embedding_model: str = DEFAULT_EMBEDDING,
+        where: dict | None = None,) -> list[RetrievedChunk]:
+    """BM25 + Vector 검색 결과를 RRF로 결합. where는 vector_search로 넘긴다."""
 
     if not chunks or not query.strip() or top_k <= 0:
         return []
@@ -277,6 +341,7 @@ def hybrid_search(
         chunks = chunks,
         top_k = len(chunks),
         embedding_model = embedding_model,
+        where = where,
     )
 
     # 2. RRF 점수 계산
@@ -316,6 +381,7 @@ def hybrid_search(
                 doc_id = chunk.doc_id,
                 layer = chunk.layer,
                 page_pdf = chunk.page_pdf,
+                page_pdf_end = chunk.page_pdf_end,
                 score = rrf_scores[chunk_id],
             )
         )
@@ -323,58 +389,123 @@ def hybrid_search(
 
 
 # 파일을 찾고 파일이 없으면 오류를 알려줌
-# 파일이 있으면 각 줄을 Chunk 객체로 읽고 검증
+# 파일이 있으면 각 줄을 Chunk 객체로 읽고 검증. 파일이 바뀌지 않았으면 다시 읽지 않음
+_chunks_cache: dict[tuple, list[Chunk]] = {}
+
+
 def load_chunks() -> list[Chunk]:
-    path = Path("data/processed/chunks.jsonl")
+    path = CHUNKS_PATH
 
     if not path.exists():
         raise FileNotFoundError(
             f"청크 파일이 없습니다: {path}"
         )
 
-    return read_jsonl(path, Chunk)
+    stat = path.stat()
+    key = (str(path), stat.st_mtime_ns, stat.st_size)
+    if key not in _chunks_cache:
+        _chunks_cache.clear()
+        _chunks_cache[key] = read_jsonl(path, Chunk)
+    return _chunks_cache[key]
+
+
+# ---- 별칭 사전 (data/processed/aliases.csv, 데이터 담당) ----
+# 파일이 아직 없으면 빈 목록이라 검색어를 넓히지 않는다. 파일이 생기면 config.aliases=True일 때 바로 쓴다.
+_aliases_cache: dict[tuple, list[AliasRow]] = {}
+
+
+def load_alias_rows() -> list[AliasRow]:
+    if not ALIASES_PATH.exists():
+        return []
+    stat = ALIASES_PATH.stat()
+    key = (stat.st_mtime_ns, stat.st_size)
+    if key not in _aliases_cache:
+        _aliases_cache.clear()
+        _aliases_cache[key] = load_aliases(ALIASES_PATH)
+    return _aliases_cache[key]
+
+
+def expand_query(query: str, generation: int | None = None, aliases: list[AliasRow] | None = None) -> str:
+    """질문에 별칭(term)이 있으면 약관 용어(expand_to)를 뒤에 붙인다. 세대가 정해진 별칭은 그 세대에서만."""
+
+    rows = load_alias_rows() if aliases is None else aliases
+    extra: list[str] = []
+    for row in rows:
+        if row.term in query and (row.generation is None or row.generation == generation):
+            extra += [t for t in row.expand_to if t not in query and t not in extra]
+    return query if not extra else f"{query} {' '.join(extra)}"
+
+
+def generation_of(doc_id: str | None) -> int | None:
+    """약관 판의 세대 (청크의 generation). 판을 모르면 None."""
+    if doc_id is None:
+        return None
+    return next((c.generation for c in load_chunks() if c.doc_id == doc_id and c.generation), None)
+
+
+def filter_args(doc_id: str | None, visit_date: date | None, config: ExperimentConfig) -> tuple:
+    """설정에 따라 실제로 쓸 (판, 진료일, 문서 층). chunk_passes와 chroma_where에 같은 값을 넣는다.
+
+    판 필터를 켰는데 판을 모르면(doc_id=None) 약관 층은 뺀다. 모든 판의 약관이 섞여 다른 판 조항을 인용하지 않게.
+    """
+    f_doc = doc_id if config.version_filter else None
+    f_date = visit_date if config.date_filter else None
+    layers = list(config.index_layers)
+    if config.version_filter and doc_id is None:
+        layers = [layer for layer in layers if layer != "policy"]
+    return f_doc, f_date, layers
+
+
+def searchable_chunks(doc_id: str | None, visit_date: date | None, config: ExperimentConfig) -> list[Chunk]:
+    """search()가 실제로 검색하는 조각 (판·시행일·문서 층 필터를 통과한 것)."""
+    f_doc, f_date, layers = filter_args(doc_id, visit_date, config)
+    if not layers:
+        return []
+    return [chunk for chunk in load_chunks() if chunk_passes(chunk, f_doc, f_date, layers)]
+
+
+def searched_doc_ids(doc_id: str | None, visit_date: date | None, config: ExperimentConfig) -> list[str]:
+    """필터를 통과해 실제로 검색 대상이었던 문서 (SearchScope.doc_ids_searched)."""
+    return sorted({chunk.doc_id for chunk in searchable_chunks(doc_id, visit_date, config)})
 
 
 def search(
         query: str,
-        doc_id: str,
-        visit_date: date,
+        doc_id: str | None,
+        visit_date: date | None,
         config: ExperimentConfig,
-        embedding_model: str = DEFAULT_EMBEDDING,)->list[RetrievedChunk]:
-    # embedding_model: ExperimentConfig(schemas.py)에 임베딩 칸이 없어 따로 받음
-    # 기본값은 기존과 같은 Chroma 기본 임베딩 → 기존 호출은 그대로 동작
+        embedding_model: str = SERVICE_EMBEDDING,)->list[RetrievedChunk]:
+    """판·시행일 필터를 통과한 조각 중 질문과 가까운 것을 최대 config.top_k개 돌려준다.
 
-    # 1. 실제 청크 데이터 불러오기
-    chunks = load_chunks()
+    embedding_model: ExperimentConfig(schemas.py)에 임베딩 칸이 없어 따로 받음. 서비스 기본값은 OpenAI text-embedding-3-small.
+    """
 
-    # 추가2. 실험 설정에 포함된 문서 유형만 선택
-    # 검색할 문서 유형 선택
-    chunks = [
-        chunk for chunk in chunks if chunk.layer in config.index_layers
-    ]
-    # 왜 필요할까? -> 나중에 약관만 검색한 경우와 약관+금감원 기준을 검색한 경우의 정확도를 비교 가능
+    if config.retrieval == "none":
+        return []
+    if config.retrieval not in SUPPORTED_RETRIEVAL:
+        raise NotImplementedError(f"retrieval={config.retrieval!r}는 아직 지원하지 않아요 (지원: {SUPPORTED_RETRIEVAL})")
 
+    # 1~2. 실제 청크를 읽고 판·시행일·문서 층 필터 (chunk_passes)
+    f_doc, f_date, layers = filter_args(doc_id, visit_date, config)
+    filtered_chunks = searchable_chunks(doc_id, visit_date, config)
+    if not filtered_chunks or not query.strip():
+        return []
 
-    # 2. 약관 판과 진료일 기준 필터링
-    filtered_chunks = filter_chunks(
-        chunks = chunks,
-        doc_id = doc_id,
-        visit_date=visit_date,
-        version_filter = config.version_filter, # 선택한 약관 판만(TRUE)/다른 약관 판도 포함 가능 (FALSE)
-        date_filter = config.date_filter,       # 진료일 기준으로 유효한 문서만 (TRUE) / 날짜 조건을 적용하지 않음 (FALSE)
-    )
+    # 별칭 사전으로 검색어 넓히기 (파일이 없으면 그대로)
+    if config.aliases:
+        query = expand_query(query, generation_of(doc_id))
+
+    # 같은 조건의 Chroma where 절 (chroma_where)
+    where = chroma_where(f_doc, f_date, layers)
 
     # 3. 검색 방식 선택
     if config.retrieval == "bm25":
         return bm25_search(query, filtered_chunks, config.top_k)
 
     elif config.retrieval == "vector":
-        return vector_search(query, filtered_chunks, config.top_k, embedding_model)
+        return vector_search(query, filtered_chunks, config.top_k, embedding_model, where=where)
 
-    elif config.retrieval == "hybrid":
-        return hybrid_search(query, filtered_chunks, config.top_k, embedding_model)
-
-    return []
+    return hybrid_search(query, filtered_chunks, config.top_k, embedding_model, where=where)
 
 
 
@@ -457,7 +588,10 @@ if __name__ == "__main__":
 )
 
     # search() 통합 함수 테스트
-    with patch("__main__.load_chunks", return_value=test_chunks):
+    import tempfile
+    # 자체 테스트는 무료 모델(Chroma 기본 임베딩)과 임시 색인 폴더만 쓴다(OpenAI 호출 없음)
+    with patch("__main__.load_chunks", return_value=test_chunks), \
+            patch("__main__.INDEX_DIR", Path(tempfile.mkdtemp())):
 
         # patch()는 무엇일까?
         # search() 내부에는 load_chunks()가 있음
@@ -481,6 +615,7 @@ if __name__ == "__main__":
                 doc_id="KB_4G_2602",
                 visit_date=date(2026, 6, 15),
                 config=config,
+                embedding_model=DEFAULT_EMBEDDING,
             )
 
             print(f"\n=== {method.upper()} 검색 결과 ===")

@@ -3,9 +3,10 @@
 - "chroma_default": ChromaDB 기본 임베딩(all-MiniLM-L6-v2, ONNX). 기존 Baseline 비교용.
 - "e5_small": intfloat/multilingual-e5-small (ONNX). 다국어(한국어 포함) 모델.
   문서는 "passage: " + 본문, 질문은 "query: " + 질문으로 넣음 (e5 사용법).
+- "openai_small": OpenAI text-embedding-3-small. 최종 서비스 검색(search())의 기본값. 호출마다 비용이 든다.
 
-torch·sentence-transformers 없이 onnxruntime + tokenizers(chromadb가 이미 쓰는 것)만 씀.
-문서 임베딩은 모델별 폴더에 캐시해서 같은 청크를 다시 임베딩하지 않음.
+e5는 torch·sentence-transformers 없이 onnxruntime + tokenizers(chromadb가 이미 쓰는 것)만 씀.
+문서 임베딩은 모델별 폴더에 캐시해서 같은 청크를 다시 임베딩하지 않음(OpenAI도 같은 청크는 다시 부르지 않음).
 """
 
 import hashlib
@@ -16,10 +17,15 @@ import numpy as np
 
 from schemas import Chunk
 
-DEFAULT_EMBEDDING = "chroma_default"
+ROOT = Path(__file__).resolve().parents[1]
 
-# 캐시 위치: chroma_db/는 .gitignore에 있어 커밋되지 않음
-CACHE_ROOT = Path("chroma_db/embedding_cache")
+# 기본값: 청크 목록을 직접 넘기는 vector_search()·hybrid_search()는 기존과 같은 Chroma 기본 임베딩
+DEFAULT_EMBEDDING = "chroma_default"
+# 최종 서비스: search()·answer()가 쓰는 모델
+SERVICE_EMBEDDING = "openai_small"
+
+# 캐시 위치: chroma_db/는 .gitignore에 있어 커밋되지 않음. 실행 위치와 상관없게 저장소 기준 경로로 둠
+CACHE_ROOT = ROOT / "chroma_db" / "embedding_cache"
 
 # e5 모델 파일은 리비전을 고정해 팀원마다 같은 가중치를 쓰게 함
 E5_REPO = "intfloat/multilingual-e5-small"
@@ -96,9 +102,41 @@ class E5SmallEmbedding:
         return self._embed(["query: " + text])[0]
 
 
+class OpenAISmallEmbedding:
+    """OpenAI text-embedding-3-small. 벡터는 길이 1로 정규화되어 나온다(OpenAI 문서).
+
+    API 키는 저장소 맨 위 .env의 OPENAI_API_KEY에서 읽는다. 문서·질문에 같은 모델을 쓴다.
+    """
+
+    key = "openai_small"
+    model_name = "text-embedding-3-small"
+    batch_size = 100
+
+    def __init__(self):
+        from dotenv import load_dotenv
+        from openai import OpenAI
+
+        load_dotenv(ROOT / ".env")
+        self._client = OpenAI()
+
+    def _embed(self, texts: list[str]) -> np.ndarray:
+        out = []
+        for start in range(0, len(texts), self.batch_size):
+            resp = self._client.embeddings.create(model=self.model_name, input=texts[start:start + self.batch_size])
+            out += [d.embedding for d in sorted(resp.data, key=lambda d: d.index)]
+        return np.asarray(out, dtype=np.float32)
+
+    def embed_documents(self, texts: list[str]) -> np.ndarray:
+        return self._embed(texts)
+
+    def embed_query(self, text: str) -> np.ndarray:
+        return self._embed([text])[0]
+
+
 EMBEDDING_MODELS = {
     ChromaDefaultEmbedding.key: ChromaDefaultEmbedding,
     E5SmallEmbedding.key: E5SmallEmbedding,
+    OpenAISmallEmbedding.key: OpenAISmallEmbedding,
 }
 
 _loaded = {}  # 모델은 한 프로세스에서 한 번만 불러옴
@@ -181,3 +219,10 @@ def embed_chunks(chunks: list[Chunk], model_key: str = DEFAULT_EMBEDDING) -> np.
 
     vectors, _ = _caches[model_key].get_or_embed(chunks, get_embedding_model(model_key))
     return vectors
+
+
+def uncached_chunks(chunks: list[Chunk], model_key: str) -> list[Chunk]:
+    """캐시에 없어 새로 임베딩해야 하는 청크. 유료 모델을 부르기 전에 개수를 세는 데 쓴다."""
+
+    cache = _caches.get(model_key) or EmbeddingCache(model_key)
+    return [c for c in chunks if f"{c.chunk_id}:{_text_hash(c.text)}" not in cache._index]

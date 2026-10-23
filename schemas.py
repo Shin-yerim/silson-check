@@ -1490,7 +1490,7 @@ def build_examples() -> dict[str, BaseModel]:
         expected=Expected(amount_status="out_of_scope", reason="OOS_VERSION",
                           key_points=["지원하지 않는 판이라고 안내", "26.02·24.01로 대신 계산하지 않음"], must_not=["26.02 약관으로 계산"]),
         source="사전기획서 v4 수정본 9.1 예시 7", author="정재우",
-        note="상품명에 판 이름이 없어 판매 기간으로 고른다. 판 목록의 판매 기간이 비어 있으면 ask + ASK_VERSION_LABEL이 나와 이 문항은 틀린다(5장 6번)",
+        note="상품명에 판 이름이 없어 판매 기간으로 고른다. 판 목록의 판매 기간이 비어 있으면 ask + ASK_VERSION_LABEL이 나와 이 문항은 틀린다(5장 8번)",
     )
     ex["config_baseline0"] = ExperimentConfig(config_id="baseline0", title="검색 없이 LLM만", retrieval="none",
                                               index_layers=[], version_filter=False, date_filter=False, aliases=False, calc="none")

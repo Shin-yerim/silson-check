@@ -21,6 +21,7 @@ python schemas.py      # "문제 없음"이 나오면 준비 끝
 ## 변경 이력
 | 날짜 | 내용 | PR |
 |---|---|---|
+| 2026-10-23 | 약속 문서 글 수정(칸·코드 변화 없음): 5장 판 고르기 순서와 1~3세대 임시 규칙(Q30), 4.8 표 7/1 이후 비급여(5세대 비중증, Q14)·모름(Q24) 줄, 이력 모를 때 되묻기(Q27), 10장 결정 표시. AGENTS.md 발표일 11/2 | [#8](https://github.com/JJW000719/LG-CNS-KG-Project-2/pull/8) |
 | 2026-10-23 | 화면: 증권 칸은 상품명만 보이고, 보험사·가입일·담보·통원 가입금액은 '증권 내용 직접 수정(선택)'으로 접어 기본값 자동 채움 | (main 직접 반영) |
 | 2026-10-23 | Streamlit 화면 뼈대(app/app.py)와 임시 답변 흐름(app/demo_answer.py: 임시 판 고르기 + calculate() + 3층 답변, 검색·LLM 없음)을 더함. answer()가 생기면 자동으로 그걸 씀 | (main 직접 반영) |
 | 2026-10-23 | requirements.txt에 python-dotenv==1.2.4·streamlit==1.66.1 고정(Windows·Python 3.12.10에서 설치와 schemas.py 통과 확인) | (main 직접 반영) |

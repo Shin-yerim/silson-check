@@ -24,16 +24,17 @@ import time
 from datetime import datetime, timezone
 from functools import lru_cache
 from pathlib import Path
+from typing import NamedTuple, get_args
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT =Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from schemas import (  # noqa: E402
-    AMOUNT_STATUS_LABELS, CAUSE_LABELS, COVERAGE_LABELS, DOC_LAYER_LABELS, REASON_INFO, SEVERITY_LABELS,
-    TREATMENT_LABELS, WARNING_INFO, Answer, AnswerDraft, AnswerLayer, pages_overlap,
-    CalcInput, CalcResult, Citation, Evidence, ExperimentConfig, PolicyVersion, RetrievedChunk, SearchScope,
-    SourceDoc, Usage, UserInput, VersionPick, ask_back_text, load_rule_table,
+    AMOUNT_STATUS_LABELS, BODY_PART_LABELS, CAUSE_LABELS, COVERAGE_LABELS, DOC_LAYER_LABELS,
+    REASON_INFO, SEVERITY_LABELS, TREATMENT_LABELS, WARNING_INFO, Answer, AnswerDraft, AnswerLayer, pages_overlap,
+    CalcInput, CalcResult, Citation, CounterStatus, DiseaseCode, Evidence, ExperimentConfig, PolicyVersion,
+    RetrievedChunk, SearchScope, SourceDoc, Usage, UserInput, VersionPick, ask_back_text, load_rule_table,
 )
 from rules.calc import calculate  # noqa: E402  CalcNotSupported·RuleTableError는 잡지 않고 그대로 올린다
 from retrieval.embeddings import SERVICE_EMBEDDING  # noqa: E402
@@ -49,7 +50,9 @@ EMBEDDING_MODEL = SERVICE_EMBEDDING  # 검색 임베딩 (ExperimentConfig에 칸
 # v3 (같은 날 근거 고르기 뒤 점검): Q19에서 '공제 뒤 남은 금액의 30%'처럼 계산 방법을 틀리게 풀어 썼다(금액은 맞음).
 # v4 (Streamlit 통합 점검): v3에서도 Q19에 '30,000원의 30%'처럼 계산을 틀리게 풀어 썼다.
 # 계산 설명은 코드(formula_text)가 만들고, LLM은 계산을 다시 설명하지 않는다.
-PROMPT_VERSION = "v4"
+# v5 (PR #17 이력 세기 연결): 횟수·기간 현황(counters)도 코드가 층별로 보여 준다. LLM은 횟수를 새로 세지 않고,
+# 금감원·복지부 기준의 횟수 초과를 약관상 지급 거절로 말하지 않는다.
+PROMPT_VERSION = "v5"
 
 SUPPORT_SCOPE = "실손Check는 KB손해보험 4세대(24.01·26.02판)·5세대(26.07판) 실손의 통원 치료만 안내해요."
 NO_PUBLIC_CAUTION = "찾아본 공개 기준(금감원 기준·정부 안내·분쟁 사례)에서 이번 진료에 해당하는 주의점은 확인하지 못했어요."
@@ -77,6 +80,10 @@ SYSTEM_PROMPT = """\
   보장되는 이유와 약관 근거만 써요.
 - amount_status와 amount_krw에는 [계산 결과]의 값을 그대로 옮겨요. 금액 상태가 computed가 아니면 금액을 말하지 않아요.
 - 보장 여부도 [계산 결과]와 다르게 말하지 않아요. 금액 상태가 computed가 아니면 보장된다고 단정하지 않아요.
+- 이전 치료 횟수, 보험연도, 남은 횟수·금액은 화면이 [계산 결과]의 counters로 따로 보여 줘요. 횟수를 새로 세거나
+  계산하지 말고, 적힌 숫자 말고 다른 횟수를 쓰지 않아요.
+- 금감원 기준·복지부 안내의 횟수(예: 체외충격파 부위당 횟수, 관리급여 도수 횟수)는 약관상 지급 조건이 아니에요.
+  ②에서 주의점으로만 말하고, 그 기준을 넘었다고 보험금이 지급되지 않는다고 단정하지 않아요.
 - 근거가 필요한 문장 끝에는 근거로 쓴 검색 결과 번호를 [2]처럼 적고, 같은 번호를 그 층의 source_ids에도 넣어요.
   쪽 번호는 직접 쓰지 않아요. 화면이 번호를 문서 이름과 쪽으로 바꿔 보여 줘요.
 - 질문과 관계없는 검색 결과는 근거로 쓰지 않아요. 맞는 근거가 없으면 번호를 붙이지 않아요.
@@ -181,10 +188,16 @@ def _dedupe(citations: list[Citation]) -> list[Citation]:
     """같은 문서·쪽 범위는 한 번만. 검색 조각 인용(chunk_id 있음)을 계산 근거 인용보다 먼저 남긴다.
 
     화면의 '원문 보기'는 쪽으로 조각을 찾아서, 같은 쪽 인용이 둘이면 같은 원문이 두 번 보였다.
+    쪽이 없는 txt 문서(모든 조각이 page_pdf=1)는 조항마다 따로 남긴다. 쪽으로 합치면 복지부 Q&A의 Q11과 Q14가
+    하나로 합쳐져 본문에 적힌 인용이 목록에서 빠졌다(PR #10 데이터 점검, 로컬 커밋 5552d5b가 main에 빠져 다시 넣음).
     """
     seen, out = set(), []
     for c in sorted(citations, key=lambda c: c.chunk_id is None):  # 안정 정렬: 같은 종류 안의 순서는 그대로
-        key = (c.doc_id, c.page_pdf, c.page_pdf_end or c.page_pdf)
+        doc = load_documents().get(c.doc_id)
+        if doc is not None and doc.pages is None:
+            key = (c.doc_id, c.article or c.chunk_id)
+        else:
+            key = (c.doc_id, c.page_pdf, c.page_pdf_end or c.page_pdf)
         if key not in seen:
             seen.add(key)
             out.append(c)
@@ -212,44 +225,161 @@ def _krw(s: str) -> int:
     return int(s.replace(",", ""))
 
 
-def formula_text(calc: CalcResult, rules=None) -> str | None:
+def _won_list(costs: list[int]) -> str:
+    return ("원과 " if len(costs) == 2 else "원, ").join(f"{c:,}" for c in costs) + "원"
+
+
+def _cap_labels(calc: CalcResult, rules) -> list[str]:
+    """식의 min(…, 한도)들이 어떤 한도인지, 안쪽(먼저 적용)부터. rules/calc.py는 1회·1일 한도 → 연간 금액 순으로 감싼다."""
+    labels = []
+    if "POLICY_VISIT_CAP" in calc.warnings:
+        params = {r.param for r in rules if r.rule_id in calc.rule_ids}
+        labels.append("통원 1일당 한도" if "cap_per_day_krw" in params else "통원 1회당 한도")
+    if "POLICY_ANNUAL_AMOUNT" in calc.warnings:
+        used = [c.used_amount_krw for c in calc.counters if c.period == "policy_year" and c.amount_limit_krw is not None]
+        labels.append("연간 금액 한도 중 남은 금액" if used and used[0] else "연간 금액 한도")
+    return labels
+
+
+def formula_text(calc: CalcResult, rules=None, visit=None) -> str | None:
     """CalcResult.formula를 사람이 읽는 문장으로 (결정적, LLM 없음). 계산은 다시 하지 않고 식에 적힌 숫자만 옮긴다.
 
-    식 모양(rules/calc.py): '비용 - max(정액, 비율 금액)', 한도가 걸리면 'min(…, 한도)'로 감싼다.
-    공제 비율은 계산에 쓴 규칙 줄(rule_ids의 deductible_ratio)에서 읽는다. 모양이 다르면 None.
+    식 모양(rules/calc.py):
+      - '비용 - max(정액, 비율 금액)'. 같은 날 일반 통원 항목(외래+약국)은 비용이 합계다(공제 한 번)
+      - '(비용1 - max(…)) + (비용2 - max(…))': 3대비급여는 같은 날이라도 치료마다 공제
+      - 한도가 걸리면 'min(…, 한도)'로 감싼다(1회·1일 한도, 그다음 연간 금액 한도)
+    공제 비율은 계산에 쓴 규칙 줄(rule_ids의 deductible_ratio)에서 읽는다. visit을 주면 같은 날 합계를 항목별 금액으로
+    풀어 쓴다(항목 금액의 합이 식의 비용과 같을 때만). 모양이 다르거나 다시 맞춰 본 금액이 계산 결과와 다르면 None.
     """
     if not calc.formula:
         return None
     f, caps = calc.formula.strip(), []
     while (m := _FORMULA_MIN_RE.match(f)):
         f, caps = m.group("inner"), [_krw(m.group("cap"))] + caps
-    m = _FORMULA_CORE_RE.match(f)
-    if not m:
+    pieces = f[1:-1].split(") + (") if f.startswith("(") and f.endswith(")") else [f]
+    matches = [_FORMULA_CORE_RE.match(p) for p in pieces]
+    if not all(matches):
         return None
-    cost, fixed, ratio_part = (_krw(m.group(k)) for k in ("cost", "fixed", "ratio"))
     rules = load_rules() if rules is None else rules
     ratio = next((r.value for r in rules if r.rule_id in calc.rule_ids and r.param == "deductible_ratio"), None)
-    ratio_txt = f"{cost:,}원의 {round(float(ratio) * 100):g}%인 {ratio_part:,}원" if ratio is not None else f"{ratio_part:,}원"
-    deductible = max(fixed, ratio_part)
-    after = max(cost - deductible, 0)
-    lines = [f"본인이 낸 {cost:,}원에서 공제금액 {deductible:,}원을 빼요. "
-             f"공제금액은 {fixed:,}원과 {ratio_txt} 중 큰 금액이에요."]
-    for cap in caps:
+
+    parts = []  # (비용, 정액, 비율 금액, 공제, 뺀 금액)
+    for m in matches:
+        cost, fixed, ratio_part = (_krw(m.group(k)) for k in ("cost", "fixed", "ratio"))
+        deductible = max(fixed, ratio_part)
+        parts.append((cost, fixed, ratio_part, deductible, max(cost - deductible, 0)))
+
+    def ratio_txt(cost, ratio_part):
+        return f"{cost:,}원의 {round(float(ratio) * 100):g}%인 {ratio_part:,}원" if ratio is not None else f"{ratio_part:,}원"
+
+    if len(parts) == 1:
+        cost, fixed, ratio_part, deductible, after = parts[0]
+        costs = [it.cost_krw for it in visit.all_items()] if visit is not None else []
+        paid = (f"같은 날 낸 {_won_list(costs)}을 합친 {cost:,}원" if len(costs) > 1 and None not in costs
+                and sum(costs) == cost else f"본인이 낸 {cost:,}원")
+        lines = [f"{paid}에서 공제금액 {deductible:,}원을 {'한 번 ' if paid.startswith('같은 날') else ''}빼요. "
+                 f"공제금액은 {fixed:,}원과 {ratio_txt(cost, ratio_part)} 중 큰 금액이에요."]
+    else:
+        lines = [f"같은 날 받은 치료 {len(parts)}건은 치료마다 따로 공제해요."]
+        for i, (cost, fixed, ratio_part, deductible, part_after) in enumerate(parts, 1):
+            lines.append(f"{i}번째 치료: 본인이 낸 {cost:,}원에서 공제금액 {deductible:,}원"
+                         f"({fixed:,}원과 {ratio_txt(cost, ratio_part)} 중 큰 금액)을 빼면 {part_after:,}원이에요.")
+        lines.append(f"합치면 {sum(p[4] for p in parts):,}원이에요.")
+    after = sum(p[4] for p in parts)
+    labels = _cap_labels(calc, rules)
+    for i, cap in enumerate(caps):
+        label = labels[i] if len(labels) == len(caps) else "한도"
         if after > cap:
-            lines.append(f"뺀 금액 {after:,}원이 한도 {cap:,}원보다 많아 {cap:,}원까지 보상해요.")
+            lines.append(f"뺀 금액 {after:,}원이 {label} {cap:,}원보다 많아 {cap:,}원까지 보상해요.")
             after = cap
     if after != calc.amount_krw:  # 식을 잘못 읽었으면 설명하지 않는다(금액은 계산 결과가 정답)
         return None
     return " ".join(lines)
 
 
-def amount_text(calc: CalcResult) -> str:
+# ---------------------------------------------------------------------------
+# 횟수·기간 현황 (CalcResult.counters, rules/counters.py). 계산이 센 숫자만 옮기고 새로 세지 않는다.
+#   약관 보험연도(policy_year)는 ①층, 금감원 체외충격파(fss_eswt_year)·복지부(fiscal_year) 기간은 ②층.
+#   금감원 기준은 분쟁조정 기준이라 넘어도 약관상 금액은 그대로다(계산도 주의 코드만 붙인다).
+# ---------------------------------------------------------------------------
+
+COUNTER_SOURCE = {"policy_year": "약관 보험연도", "fss_eswt_year": "금감원 체외충격파 기준의 1년",
+                  "fiscal_year": "복지부 관리급여 기준의 1년(1/1~12/31)"}
+FSS_NOT_POLICY = ("금감원 체외충격파 기준은 분쟁조정에서 보는 기준이라, 약관상 예상 금액(①)은 이 기준으로 바꾸지 않았어요. "
+                  "기준에 맞지 않으면 분쟁 시 인정되지 않을 수 있어요.")
+FSS_LIMIT_WARNINGS = {"FSS_ESWT_NOT_INDICATION", "FSS_ESWT_PART_LIMIT", "FSS_ESWT_TOTAL_LIMIT", "FSS_ESWT_WEEKLY",
+                      "FSS_ESWT_SAME_SESSION"}
+
+
+def _group_label(group: str, rules) -> str:
+    """한도 묶음 이름: 그 묶음 규칙 줄의 치료들(코드표 이름). 예: G4_3NB_MSK → 도수치료·체외충격파치료·증식치료.
+    모든 치료에 걸리는 묶음(일반 통원)은 담보 이름. 예: G4_NBD_OUT → 질병비급여 실손의료비 통원."""
+    group_rows = [r for r in rules if r.counter_group == group]
+    treatments = dict.fromkeys(t for r in group_rows for t in r.treatments)
+    if treatments:
+        return "·".join(TREATMENT_LABELS[t].split(" (")[0] for t in treatments)
+    coverage = next((r.coverage for r in group_rows if r.coverage), None)
+    return f"{COVERAGE_LABELS[coverage].split(' (')[0]} 통원" if coverage else group
+
+
+def counter_line(c: CounterStatus, rules=None, this_visit_items: int | None = None) -> str:
+    """CounterStatus 하나를 문장으로. 남은 횟수·금액은 한도에서 쓴 만큼 뺀 것만 적는다(이번 치료 전 기준).
+
+    this_visit_items: 이번 진료의 치료 항목 수. 1이면 약관 횟수에 '이번 치료는 N회째'를 붙인다(쓴 횟수 + 1).
+    """
+    rules = load_rules() if rules is None else rules
+    period = f"({c.period_start}~{c.period_end})" if c.period_start and c.period_end else "(기간 모름)"
+    head = f"{COUNTER_SOURCE.get(c.period, c.period)}{period}"
+    if c.body_part:
+        head += f" {BODY_PART_LABELS[c.body_part].split(' (')[0]}"
+    elif c.period == "policy_year":
+        head += f" {_group_label(c.counter_group, rules)} 합산"
+    each = "부위당 연" if c.body_part else "연"
+    out = [f"이번 치료 전 {c.used_count}회"]
+    if c.count_limit is not None:
+        out[0] += f" / {each} {c.count_limit}회"
+        if c.period == "policy_year":
+            out[0] += f" (남은 {max(c.count_limit - c.used_count, 0)}회)"
+    if c.period == "policy_year" and this_visit_items == 1:
+        out.append(f"이번 치료는 {c.used_count + 1}회째")
+    if c.amount_limit_krw is not None:
+        if c.used_amount_krw is not None:
+            out.append(f"받은 보험금 {c.used_amount_krw:,}원 / 연 {c.amount_limit_krw:,}원 "
+                       f"(남은 {max(c.amount_limit_krw - c.used_amount_krw, 0):,}원)")
+        else:
+            out.append(f"받은 보험금을 몰라 연 {c.amount_limit_krw:,}원 한도 전체를 기준으로 봤어요")
+    if c.next_review_at is not None:
+        out.append(f"증상 개선 확인이 필요한 다음 회차 {c.next_review_at}회째")
+    line = f"{head}: " + ", ".join(out) + "."
+    if c.assumed_paid_count:
+        line += f" 보상 여부를 모르는 이전 치료 {c.assumed_paid_count}회는 보상받은 것으로 셌어요."
+    return line
+
+
+def _visit_limit_note(calc: CalcResult, user_input: UserInput | None, rules) -> str | None:
+    """일반 비급여 통원은 이력을 몰라도 계산하고 연 100회(일)는 반영하지 않는다(CONTRACT 4.8). 그 사실을 알린다."""
+    if user_input is None or user_input.history is not None or calc.amount_status != "computed":
+        return None
+    if any(c.period == "policy_year" for c in calc.counters):
+        return None
+    docs = {e.doc_id for e in calc.evidence}
+    row = next((r for r in rules if r.param == "annual_visit_limit" and r.coverage == calc.coverage
+                and docs & set(r.doc_ids)), None)
+    if row is None:
+        return None
+    per_day = any(r.param == "cap_per_day_krw" for r in rules if r.rule_id in calc.rule_ids)  # 5세대 비중증은 통원 일수
+    noun, unit = ("일수", "일") if per_day else ("횟수", "회")
+    return f"이전 통원 {noun}를 몰라 약관의 연 {row.value}{unit} 통원 한도는 반영하지 않았어요."
+
+
+def amount_text(calc: CalcResult, user_input: UserInput | None = None) -> str:
+    rules = load_rules()
     lines = []
     if calc.amount_status == "computed":
         lines.append(f"약관상 예상 금액은 {calc.amount_krw:,}원이에요.")
         if calc.formula:
             lines.append(f"계산: {calc.formula}")
-            explained = formula_text(calc)
+            explained = formula_text(calc, rules, user_input.visit if user_input else None)
             if explained:
                 lines.append(explained)
     elif calc.reason:
@@ -258,18 +388,23 @@ def amount_text(calc: CalcResult) -> str:
         lines.append("금액을 계산하려면 정보가 더 필요해요.")
     else:
         lines.append(f"금액 상태: {AMOUNT_STATUS_LABELS[calc.amount_status].split(' (')[0]}")
-    for c in calc.counters:
-        if c.count_limit is not None:
-            lines.append(f"한도 현황: 이번 치료 전 {c.used_count}회 / 연 {c.count_limit}회")
-        if c.assumed_paid_count:
-            lines.append(f"보상 여부를 모르는 이전 치료 {c.assumed_paid_count}회는 보상받은 것으로 셌어요.")
+    n_items = len(user_input.visit.all_items()) if user_input else None
+    lines += [counter_line(c, rules, n_items) for c in calc.counters if c.period == "policy_year"]
+    note = _visit_limit_note(calc, user_input, rules)
+    if note:
+        lines.append(note)
     lines += [WARNING_INFO[w][1] for w in calc.warnings if WARNING_INFO[w][0] == "policy"]
     return "\n".join(lines)
 
 
 def public_warning_text(calc: CalcResult) -> str:
-    """②의 주의 코드 문장. 검색한 원문이 아니라 규칙표·코드표의 요약이라 앞에 그렇게 밝힌다."""
-    return "\n".join(CODEBOOK_PREFIX + WARNING_INFO[w][1] for w in calc.warnings if WARNING_INFO[w][0] != "policy")
+    """②의 주의 코드 문장과 공개 기준 기간의 횟수. 검색한 원문이 아니라 규칙표·코드표의 요약이라 앞에 그렇게 밝힌다."""
+    lines = [CODEBOOK_PREFIX + WARNING_INFO[w][1] for w in calc.warnings if WARNING_INFO[w][0] != "policy"]
+    public_counters = [c for c in calc.counters if c.period != "policy_year"]
+    lines += [CODEBOOK_PREFIX + counter_line(c) for c in public_counters]
+    if any(c.period == "fss_eswt_year" for c in public_counters) or FSS_LIMIT_WARNINGS & set(calc.warnings):
+        lines.append(FSS_NOT_POLICY)
+    return "\n".join(lines)
 
 
 # ---------------------------------------------------------------------------
@@ -305,6 +440,8 @@ def allowed_amounts(calc: CalcResult | None, user_input: UserInput, sources: lis
         allowed |= {int(x.replace(",", "")) for x in re.findall(r"\d[\d,]*", calc.formula or "")}  # 식은 '원' 없이 숫자만
         for c in calc.counters:
             allowed |= {x for x in (c.used_amount_krw, c.amount_limit_krw) if x is not None}
+            if c.used_amount_krw is not None and c.amount_limit_krw is not None:  # 화면이 보여 주는 남은 금액
+                allowed.add(max(c.amount_limit_krw - c.used_amount_krw, 0))
     for item in user_input.visit.all_items():
         if item.cost_krw is not None:
             allowed.add(item.cost_krw)
@@ -334,13 +471,45 @@ def allowed_years(user_input: UserInput, sources: list[str]) -> set[int]:
     return allowed
 
 
-def drop_unsupported_amounts(text: str, allowed: set[int], years: set[int] | None = None) -> tuple[str, list[str]]:
-    """허용되지 않은 금액(또는 연도)이 든 문장을 뺀다. (남은 문장, 뺀 문장)."""
+_COUNT_RE = re.compile(r"(\d+)\s*(?:회|번)")  # '6회', '13번째'
+
+
+def counts_in(text: str) -> set[int]:
+    """문장에 나온 횟수들 ('6회', '13번째')."""
+    return {int(n) for n in _COUNT_RE.findall(text)}
+
+
+def allowed_counts(calc: CalcResult | None, user_input: UserInput, sources: list[str]) -> set[int]:
+    """LLM 문장에 나와도 되는 횟수: 계산이 센 횟수·한도·남은 횟수·다음 확인 회차, 이력 건수, 질문·검색 결과·주의 문장의 횟수.
+
+    이번 회차(쓴 횟수 + 1)도 허용한다. 카운터를 LLM이 새로 세면(예: 금감원 연 12회를 약관 50회와 섞어 '38회 남음') 뺀다.
+    """
+    allowed = set()
+    if calc is not None:
+        for c in calc.counters:
+            allowed |= {c.used_count, c.used_count + 1}
+            if c.count_limit is not None:
+                allowed |= {c.count_limit, max(c.count_limit - c.used_count, 0)}
+            if c.next_review_at is not None:
+                allowed.add(c.next_review_at)
+            if c.assumed_paid_count:
+                allowed.add(c.assumed_paid_count)
+    if user_input.history is not None:
+        allowed |= {len(user_input.history), len(user_input.history) + 1}
+    for text in [user_input.question] + sources:
+        allowed |= counts_in(text)
+    return allowed
+
+
+def drop_unsupported_amounts(text: str, allowed: set[int], years: set[int] | None = None,
+                             counts: set[int] | None = None) -> tuple[str, list[str]]:
+    """허용되지 않은 금액(또는 연도·횟수)이 든 문장을 뺀다. (남은 문장, 뺀 문장)."""
     kept, dropped = [], []
     for sentence in re.split(r"(?<=[.!?])\s+|\n+", text):
         if not sentence.strip():
             continue
-        if amounts_in(sentence) - allowed or (years is not None and years_in(sentence) - years):
+        if (amounts_in(sentence) - allowed or (years is not None and years_in(sentence) - years)
+                or (counts is not None and counts_in(sentence) - counts)):
             dropped.append(sentence)
         else:
             kept.append(sentence)
@@ -359,6 +528,16 @@ _ASKS_INFO_RE = re.compile(r"(정보|비용|진료비|진료일|날짜|금액|�
                            r"(필요합니다|필요해요|필요할 수|부족|없어|알려\s*주|확인해\s*주)")
 
 
+# 보상·지급을 단정해서 부정하는 말. '…않을 수 있어요'처럼 가능성으로 말한 문장은 걸리지 않는다
+_DENY_RE = re.compile(r"(보상|지급|보장)(되지|하지|받지)\s*않(습니다|아요|는다|으며|고)"
+                      r"|(보상|지급|보장)\s*(받을|받으실)\s*수\s*없|(보상|지급|보장)\s*(대상이\s*)?아니(에요|예요|라|며|ㅂ니다)"
+                      r"|거절(돼요|됩니다|되며|된다)"
+                      r"|(보상|보장|지급)\S{0,4}\s*어려(워요|웁니다|울 것)")  # '보장받기 어려울 것으로 보입니다'(Q24 실제 출력)
+# 공개 기준(②층) 문서를 가리키는 말. ①에 이런 문장이 오면 층을 섞은 것이다.
+# 관리급여 횟수('급여로 청구할 수 없습니다')는 복지부 안내인데 Q24 실제 출력에서 ①에 약관 쪽을 달아 썼다
+_PUBLIC_STANDARD_RE = re.compile(r"금감원|금융감독원|분쟁\s*조정|복지부|관리급여|급여로\s*(청구|인정|산정)")
+
+
 # 사용자에게 보이면 안 되는 내부 코드 이름 (E: "금액 상태가 'needs_input'으로")
 _INTERNAL_CODE_RE = re.compile(r"\b(computed|needs_input|not_covered|not_calculated|withheld|out_of_scope)\b"
                                r"|\b(ASK|NC|OOS|NCALC|WH|POLICY|FSS|DOSU|MANAGED)_[A-Z0-9_]+")
@@ -374,8 +553,34 @@ def drop_status_conflicts(text: str, calc: CalcResult) -> tuple[str, list[str]]:
             dropped.append(f"[내부 코드] {sentence}")
         elif calc.amount_status != "computed" and _AFFIRM_COVERED_RE.search(sentence):
             dropped.append(f"[상태와 어긋남] {sentence}")
+        elif calc.amount_status not in ("not_covered", "out_of_scope") and _DENY_RE.search(sentence):
+            # 계산은 보상 안 됨이 아닌데 지급되지 않는다고 단정 (예: 금감원 횟수 초과를 약관상 거절로 말함)
+            dropped.append(f"[상태와 어긋남] {sentence}")
         elif _ASKS_INFO_RE.search(sentence):
             dropped.append(f"[되묻기는 화면이] {sentence}")
+        else:
+            kept.append(sentence)
+    return " ".join(kept).strip(), dropped
+
+
+def drop_layer_mixing(layer: str, text: str) -> tuple[str, list[str]]:
+    """층을 섞은 LLM 문장을 뺀다.
+
+    - ①(약관상 금액)에 금감원·복지부 기준을 말한 문장: 기준은 ②에서 코드 요약과 원문 인용으로 보인다
+    - ②(공개 기준)에서 금감원 기준을 근거로 지급 거절을 단정한 문장: 금감원 기준은 분쟁조정 기준이지 약관상 지급 조건이 아니다
+      (정답 Q09·Q22: 부위당 6회·연 12회를 넘어도 약관상 금액은 계산된다)
+    - ②에서 약관 내용을 말한 문장: 실제 출력(Q22, 4세대)에서 ②에 '5세대 약관에서는 증상 개선 확인이…'를 썼다
+    """
+    kept, dropped = [], []
+    for sentence in re.split(r"(?<=[.!?])\s+|\n+", text):
+        if not sentence.strip():
+            continue
+        if layer == "policy_amount" and _PUBLIC_STANDARD_RE.search(sentence):
+            dropped.append(f"[②층 기준이 ①에] {sentence}")
+        elif layer == "public_caution" and re.search(r"금감원|금융감독원|분쟁\s*조정", sentence) and _DENY_RE.search(sentence):
+            dropped.append(f"[기준을 지급 거절로 단정] {sentence}")
+        elif layer == "public_caution" and "약관" in sentence:
+            dropped.append(f"[약관 내용이 ②에] {sentence}")
         else:
             kept.append(sentence)
     return " ".join(kept).strip(), dropped
@@ -443,7 +648,11 @@ def build_user_prompt(user_input: UserInput, calc: CalcResult, retrieved: list[R
         "reason_meaning": REASON_INFO[calc.reason][1] if calc.reason else None,
         "warnings": [f"{w}: {WARNING_INFO[w][1]}" for w in calc.warnings],
         "ask_back": calc.ask_back,
-        "counters": [c.model_dump(mode="json", exclude_none=True) for c in calc.counters],
+        # 횟수 현황은 화면에 보이는 문장 그대로, 층을 나눠 준다(금감원 기간의 횟수를 약관 한도처럼 쓰지 않게)
+        "counters_policy": [counter_line(c, None, len(user_input.visit.all_items()))
+                            for c in calc.counters if c.period == "policy_year"],
+        "counters_public_standard": [counter_line(c) + " (주의점만, 금액 계산에 반영하지 않음)"
+                                     for c in calc.counters if c.period != "policy_year"],
         # 계산 근거(evidence)는 넣지 않는다: LLM이 그 PDF 쪽을 검색 결과처럼 인용했다(v1 점검). 근거 쪽은 코드가 붙인다.
     }
     lines = [
@@ -595,6 +804,78 @@ def select_evidence(candidates: list[RetrievedChunk], chunk_map: dict, calc: Cal
 
 
 # ---------------------------------------------------------------------------
+# 입력 정리 보조: 단순 피로 목적 (약속 v0.4 simple_fatigue, CONTRACT 10장 20번, 정답 Q17)
+#   약관 면책은 calculate()가 visit.disease == simple_fatigue일 때만 판정한다. 여기서는 질문 문장에서 그 후보를 찾기만 하고
+#   UserInput을 바꾸지 않는다. 값은 화면이 '이렇게 이해했어요'로 확인받은 뒤에만 채운다(CONTRACT 2장 14번).
+#   '피로'라는 말만으로 정하지 않는다: 통증·진단·부상 같은 말이 함께 있으면 치료 목적이 모호하다고 돌려준다.
+# ---------------------------------------------------------------------------
+
+FATIGUE_CODE = "simple_fatigue"
+# 피로를 '풀려는' 목적이 적힌 말 (피로골절은 피로가 아니라 골절이다)
+_FATIGUE_PURPOSE_RE = re.compile(
+    r"피로(?!\s*골절)\s*(?:를|을|도)?\s*(?:풀|푸|해소|회복|를 덜|가 풀)|피로\s*(?:해소|회복)\s*(?:목적|용|위해|하려)"
+    r"|단순(?:한|히)?\s*피로|권태|피곤(?:해서|함을?\s*(?:풀|해소)|한 몸을?\s*풀)|몸이\s*피곤해서"
+)
+_FATIGUE_WORD_RE = re.compile(r"피로(?!\s*골절)|피곤|권태")
+# 치료가 질병·상해 때문일 수 있다는 말. 있으면 '단순 피로'로 단정하지 않는다
+_MEDICAL_RE = re.compile(
+    r"통증|아파|아프|아픈|저림|저려|결림|결려|뻐근|디스크|협착|탈출|염좌|골절|파열|다쳐|다친|접질|부상|사고|질환|진단"
+    r"|증후군|만성\s*피로|건염|관절염|근막|오십견|\S+염(?:으로|이라|이에요|진단)|지장이?\s*(?:있|생|줘|주|많)"
+    r"|(?:일상|업무|생활)\S*\s*(?:어렵|힘들|불편|못)"
+)
+
+
+class FatigueSignal(NamedTuple):
+    """질문 문장의 단순 피로 신호 (내부 보조값, 기록 모양 아님).
+
+    kind: 'suggest' = 피로를 풀려는 목적만 적혀 있음 → 화면 확인용 후보로 code를 제안
+          'ambiguous' = 피로 말과 함께 통증·진단 같은 말이 있거나 목적이 분명하지 않음 → 코드를 제안하지 않고 확인만 권함
+    code: 제안하는 질환 코드. 약속 v0.4 전(schemas.DiseaseCode에 simple_fatigue가 없음)이면 None
+    """
+
+    kind: str
+    code: str | None
+    matched: tuple[str, ...]
+
+
+def fatigue_signal(*texts: str | None) -> FatigueSignal | None:
+    """질문·질환명 문장에서 단순 피로 목적 신호를 찾는다. 신호가 없으면 None. 판정(면책)은 하지 않는다."""
+    text = " ".join(t for t in texts if t)
+    words = _FATIGUE_WORD_RE.findall(text)
+    if not words:
+        return None
+    purpose = [m.group(0) for m in _FATIGUE_PURPOSE_RE.finditer(text)]
+    medical = [m.group(0) for m in _MEDICAL_RE.finditer(text)]
+    code = FATIGUE_CODE if FATIGUE_CODE in get_args(DiseaseCode) else None
+    if purpose and not medical:
+        return FatigueSignal("suggest", code, tuple(purpose))
+    return FatigueSignal("ambiguous", None, tuple(purpose + medical) or tuple(words))
+
+
+FATIGUE_UNCONFIRMED = ("질문에 피로를 풀려고 받은 치료라는 말이 있어요. 약관은 단순한 피로·권태로 업무나 일상생활에 지장이 없는 "
+                       "경우를 보상하지 않아요. 진단받은 질환 없이 피로 해소가 목적이었다면 보상되지 않을 수 있어, "
+                       "치료 목적과 진단명을 확인해야 해요. 이 답변은 확인 전이라 단순 피로로 판정하지 않았어요.")
+FATIGUE_AMBIGUOUS = ("질문에 피로 이야기가 있지만 통증·진단 같은 다른 사정도 함께 있어, 치료 목적이 단순한 피로 해소인지는 이 서비스가 "
+                     "판단하지 않았어요. 단순한 피로·권태로 업무나 일상생활에 지장이 없는 경우는 약관상 보상하지 않는 사항이에요.")
+
+
+def fatigue_note(user_input: UserInput, calc: CalcResult) -> tuple[str | None, list[str]]:
+    """③에 붙일 단순 피로 확인 문장과 더할 되묻기. 계산이 이미 단순 피로로 판정했으면(질환 코드 확인됨) 붙이지 않는다.
+
+    상태·금액은 바꾸지 않는다. 질환을 모르면 ASK_DISEASE(진단명)를 되묻기에 더한다.
+    이미 다른 사유로 보상 안 됨·범위 밖이면 피로 여부가 결과를 바꾸지 않아 붙이지 않는다.
+    """
+    items = user_input.visit.all_items()
+    if any(it.disease == FATIGUE_CODE for it in items) or calc.amount_status in ("not_covered", "out_of_scope"):
+        return None, []
+    signal = fatigue_signal(user_input.question, *(it.disease_text for it in items))
+    if signal is None:
+        return None, []
+    asks = ["ASK_DISEASE"] if any(it.disease is None for it in items) and "ASK_DISEASE" not in calc.ask_back else []
+    return (FATIGUE_UNCONFIRMED if signal.kind == "suggest" else FATIGUE_AMBIGUOUS), asks
+
+
+# ---------------------------------------------------------------------------
 # 6단계: 3층 답변 조립
 # ---------------------------------------------------------------------------
 
@@ -605,13 +886,16 @@ def _scope_text(scope: SearchScope) -> str:
 
 
 def assemble_layers(draft: AnswerDraft | None, calc: CalcResult, retrieved: list[RetrievedChunk], chunk_map: dict,
-                    scope: SearchScope, allowed: set[int],
-                    years: set[int] | None = None) -> tuple[list[AnswerLayer], list[str]]:
-    """3층을 만든다. 금액·주의 코드 문장은 코드가, 설명은 LLM이. 세 층은 언제나 모두 나온다.
+                    scope: SearchScope, allowed: set[int], years: set[int] | None = None,
+                    counts: set[int] | None = None, user_input: UserInput | None = None,
+                    unknown_notes: list[str] | None = None) -> tuple[list[AnswerLayer], list[str]]:
+    """3층을 만든다. 금액·횟수 현황·주의 코드 문장은 코드가, 설명은 LLM이. 세 층은 언제나 모두 나온다.
 
     - LLM 문장의 쪽 표기는 지우고 [n]을 실제 검색 조각의 문서·쪽으로 바꾼다. 인용(Citation)도 그 조각으로만 만든다.
-    - 계산·검색 결과·입력에 없는 금액이나 연도가 든 문장은 뺀다.
+    - 계산·검색 결과·입력에 없는 금액·연도·횟수가 든 문장은 뺀다.
     - ②의 LLM 문장은 약관이 아닌 검색 결과를 근거로 할 때만 남긴다(약관 내용을 ②에 넣지 않게).
+    - ①에 금감원·복지부 기준을 말한 문장, ②에서 금감원 기준으로 지급 거절을 단정한 문장은 뺀다.
+    - unknown_notes: 코드가 ③에 붙이는 확인 문장(예: 단순 피로 목적 확인)
     """
 
     llm_text: dict[str, list[str]] = {"policy_amount": [], "public_caution": [], "unknown": []}
@@ -627,9 +911,11 @@ def assemble_layers(draft: AnswerDraft | None, calc: CalcResult, retrieved: list
         if layer.layer == "policy_amount" and calc.formula:
             text, recalculated = drop_calc_explanations(text)  # 계산 설명은 코드가 만든다(formula_text)
             dropped += recalculated
+        text, mixed = drop_layer_mixing(layer.layer, text)
+        dropped += mixed
         text, conflicts = drop_status_conflicts(text, calc)
         dropped += conflicts
-        text, bad = drop_unsupported_amounts(text, allowed, years)
+        text, bad = drop_unsupported_amounts(text, allowed, years, counts)
         dropped += bad
         if text:
             llm_text[layer.layer].append(text)
@@ -647,10 +933,10 @@ def assemble_layers(draft: AnswerDraft | None, calc: CalcResult, retrieved: list
     if not any(load_documents().get(d) and load_documents()[d].layer != "policy" for d in scope.doc_ids_searched):
         # 외부기준·안내·사례 원문이 검색 대상에 없으면 그 사실을 분명히 적는다(가상의 기준 내용을 만들지 않게)
         public = public + [NO_PUBLIC_DOCS]
-    unknown = llm_text["unknown"] + [INSURER_REVIEW, _scope_text(scope)]
+    unknown = list(unknown_notes or []) + llm_text["unknown"] + [INSURER_REVIEW, _scope_text(scope)]
 
     layers = [
-        AnswerLayer(layer="policy_amount", text="\n".join([amount_text(calc)] + llm_text["policy_amount"]),
+        AnswerLayer(layer="policy_amount", text="\n".join([amount_text(calc, user_input)] + llm_text["policy_amount"]),
                     citations=_dedupe(policy_cites)),
         AnswerLayer(layer="public_caution", text="\n".join(public) if public else NO_PUBLIC_CAUTION,
                     citations=_dedupe(public_cites)),
@@ -730,10 +1016,14 @@ def answer(user_input: UserInput, config: ExperimentConfig) -> Answer:
     # 6. 금액·상태는 CalcResult 그대로 (AnswerDraft의 amount_status·amount_krw는 쓰지 않는다)
     sources = [chunk_map[r.chunk_id].text for r in retrieved if r.chunk_id in chunk_map]
     sources += [WARNING_INFO[w][1] for w in calc.warnings]
+    sources += [counter_line(c, None, len(user_input.visit.all_items())) for c in calc.counters]
     allowed = allowed_amounts(calc, user_input, sources)
     years = allowed_years(user_input, sources)
-    layers_out, _dropped = assemble_layers(draft, calc, retrieved, chunk_map, scope, allowed, years)
-    ask = list(dict.fromkeys(list(pick.ask_back) + list(calc.ask_back)))
+    counts = allowed_counts(calc, user_input, sources)
+    note, note_asks = fatigue_note(user_input, calc)  # 단순 피로 목적이 확인 전이면 ③에 알리고 진단명을 되묻는다
+    layers_out, _dropped = assemble_layers(draft, calc, retrieved, chunk_map, scope, allowed, years, counts,
+                                           user_input, [note] if note else None)
+    ask = list(dict.fromkeys(list(pick.ask_back) + list(calc.ask_back) + note_asks))
     usage.latency_ms = int((time.perf_counter() - started) * 1000)
 
     return Answer(

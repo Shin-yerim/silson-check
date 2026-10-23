@@ -19,6 +19,7 @@ python schemas.py      # "문제 없음"이 나오면 준비 끝
 ## 변경 이력
 | 날짜 | 내용 | PR |
 |---|---|---|
+| 2026-10-23 | requirements.txt에 python-dotenv==1.2.4·streamlit==1.66.1 고정(Windows·Python 3.12.10에서 설치와 schemas.py 통과 확인) | (main 직접 반영) |
 | 2026-10-23 | 규칙표 v0(`rules/rule_table.csv` 65줄: 5세대 31줄의 쪽을 26.07 원문과 대조, 3대비급여 주사료·MRI 공제 11줄 추가)과 계산 함수(`rules/calc.py`: 7/1 도수치료 분기, 입력 조건·담보 가입 확인, 되묻기, 통원·연간 한도, 미구현은 `CalcNotSupported`), 테스트 25개(`rules/test_calc.py`)를 올림 | [#7](https://github.com/JJW000719/LG-CNS-KG-Project-2/pull/7) |
 | 2026-10-23 | requirements.txt(CONTRACT.md 1장 버전 + rank_bm25·pdfplumber·python-dotenv·streamlit)와 .env.example을 더하고 README에 설치 방법을 적음 | (main 직접 반영) |
 | 2026-10-23 | 문서 목록·판 목록 초안(eval/gold/team_*_v0.json)을 data/processed/documents.json·policy_versions.json으로 옮기고 정본으로 정함 | (main 직접 반영) |

@@ -308,8 +308,8 @@ def calculate(calc_input: CalcInput, rules: list[RuleRow]) -> CalcResult:
         group_deductible = max(fixed.value, ratio_part)
         deductible += group_deductible
         amount += max(cost - group_deductible, 0)
-        cost_text = f"({' + '.join(f'{it.cost_krw:,}' for it in group)})" if len(group) > 1 else f"{cost:,}"
-        parts.append(f"{cost_text} - max({fixed.value:,}, {ratio_part:,})")
+        # 식은 '비용 - max(정액, 비율 금액)' 모양을 지킨다(합산한 묶음은 합계만). 검색 쪽 formula_text()가 이 모양을 읽는다.
+        parts.append(f"{cost:,} - max({fixed.value:,}, {ratio_part:,})")
     formula = " + ".join(f"({p})" for p in parts) if len(parts) > 1 else parts[0]
     used = [fixed, ratio] + policy.used_rows + standards
     warnings = list(std_warnings)

@@ -387,6 +387,8 @@ class SameDayItemsTest(unittest.TestCase):
         """4세대 질병비급여 통원: 외래 10만 + 약국 3만 = 13만 - max(3만, 3.9만) = 91,000."""
         r = self.with_items("Q10", VisitItem(treatment="outpatient_general", cost_krw=30000, billing_category="nonbenefit"))
         self.assertEqual((r.amount_status, r.amount_krw), ("computed", 91000))
+        # 식 모양은 '비용 - max(정액, 비율 금액)'을 지킨다. 검색 쪽 formula_text()가 이 모양만 사람 말로 풀어 준다.
+        self.assertEqual(r.formula, "130,000 - max(30,000, 39,000)")
 
     def test_gen5_nonsevere_day_cap_after_sum(self):
         """5세대 비중증: 외래 40만 + 약국 20만 = 60만 - max(5만, 30만) = 30만 → 1일 한도 20만."""

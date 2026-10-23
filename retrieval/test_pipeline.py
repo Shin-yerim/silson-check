@@ -18,7 +18,7 @@ from retrieval import search as S
 from retrieval.test_search import FAKE, use_fake_embedding
 from rules.calc import CalcNotSupported, calculate
 from schemas import (
-    ASK_TEMPLATES, AnswerDraft, DraftLayer, ExperimentConfig, GoldItem, RetrievedChunk, UserInput, VersionPick,
+    ASK_TEMPLATES, AnswerDraft, DraftLayer, ExperimentConfig, GoldItem, RetrievedChunk, UserInput, VersionPick, VisitItem,
     read_jsonl,
 )
 
@@ -165,7 +165,11 @@ class PipelineTest(unittest.TestCase):
             m.assert_not_called()
 
     def test_calc_not_supported_is_not_converted(self):
-        ui = self.gold["Q13"].input  # 5세대 비중증 체외충격파
+        # 아직 계산하지 않는 범위의 예: 같은 날 치료가 다른 항목(일반 외래 + 체외충격파). 정답 30문항에는 이제 이런 문항이 없다
+        # (rules/same-day-items에서 Q13이 not_covered로 계산되도록 바뀜).
+        q10 = self.gold["Q10"].input
+        extra = VisitItem(treatment="eswt", body_parts=["shoulder"], cost_krw=50000, billing_category="nonbenefit")
+        ui = q10.model_copy(update={"visit": q10.visit.model_copy(update={"items": [extra]})})
         with self.assertRaises(CalcNotSupported):
             self.direct_calc(ui)
         with self.assertRaises(CalcNotSupported):

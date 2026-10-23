@@ -9,10 +9,10 @@ calculate() 안의 순서(위에서 결과가 정해지면 바로 돌려준다):
   5. 담보 고르기(영수증 칸·중증·원인 모르면 ASK) → 가입 확인(ASK_COVERAGES / NC_NO_COVERAGE)
   6. 그 담보의 약관 줄 모으기(공제 줄이 없으면 NCALC_OUT_OF_CALC_RANGE, 통원 가입금액 빈칸이면 ASK_SUM_INSURED)
   7. 비용이 비면 ASK_COST
-  8. 공제 → 통원 1회·1일 한도 → 3대비급여 연간 금액 한도 → CalcResult
+  8. 공제(일반 통원은 같은 날 비용을 합쳐 한 번, 3대비급여는 치료마다) → 통원 1회·1일 한도 → 3대비급여 연간 금액 한도 → CalcResult
 
 숫자(공제액·비율·한도·시행일)는 코드에 쓰지 않고 규칙표에서 읽는다. 아직 다루지 않는 범위는 조용히 틀리지 않도록 CalcNotSupported를 낸다.
-아직 안 한 것: 이전 치료 이력 세기(연간 횟수, 10회 단위, 연 100회), 같은 날 여러 항목 합치기, 5세대 비중증 제외 항목, 약관 면책(피로), 급여 통원.
+아직 안 한 것: 이전 치료 이력 세기(연간 횟수, 10회 단위, 연 100회), 같은 날 치료가 다른 항목, 5세대 비중증 제외 항목, 약관 면책(피로), 급여 통원.
 """
 
 import sys
@@ -253,20 +253,29 @@ def calculate(calc_input: CalcInput, rules: list[RuleRow]) -> CalcResult:
     if any(it.cost_krw is None for it in items):
         return _result(ci, standards, amount_status="needs_input", coverage=coverage,
                        ask_back=["ASK_COST"] + std_asks, warnings=std_warnings)
-    if len(items) > 1:
-        raise CalcNotSupported("같은 날 여러 항목을 합치는 계산 전이에요(visit.items)")
     if ci.history != [] and any(p in rows for p in COUNTER_PARAMS):
         raise CalcNotSupported("3대비급여의 이전 치료 이력을 세는 계산 전이에요(history가 None이거나 비어 있지 않음)")
     if ci.history and VISIT_LIMIT_PARAM in rows:
         raise CalcNotSupported("연 100회(100일) 통원 한도를 이전 이력으로 세는 계산 전이에요")
 
     # 8. 공제: 'N만원과 보장대상의료비의 M% 중 큰 금액'. 원 미만 버림은 ratio_amount가 맡는다(2장 11번).
+    # 공제 단위(리뷰 결정 11): 3대비급여는 같은 날이라도 치료행위마다 공제(4세대 p.80 ④ 1호, 5세대 p.86).
+    # 일반 비급여 통원은 같은 날 외래·처방을 합쳐 한 번 공제('통원 1회당(외래 및 처방·조제비 합산)' 4세대 p.77–78,
+    # 5세대 비중증은 '통원 1일당' p.96–97). 규칙표 기간 칸에는 '치료마다'가 없어 여기에 둔다(팀 제안 3: per_treatment).
     fixed, ratio = (rows[p] for p in DEDUCTIBLE_PARAMS)
-    cost = v.cost_krw
-    ratio_part = ratio_amount(cost, ratio.value)
-    deductible = max(fixed.value, ratio_part)
-    amount = max(cost - deductible, 0)
-    formula = f"{cost:,} - max({fixed.value:,}, {ratio_part:,})"
+    is_three = coverage in {c for c, _ in THREE_NONBENEFIT.values()}
+    groups = [[it] for it in items] if is_three else [items]
+    amount = deductible = 0
+    parts = []
+    for group in groups:
+        cost = sum(it.cost_krw for it in group)
+        ratio_part = ratio_amount(cost, ratio.value)
+        group_deductible = max(fixed.value, ratio_part)
+        deductible += group_deductible
+        amount += max(cost - group_deductible, 0)
+        cost_text = f"({' + '.join(f'{it.cost_krw:,}' for it in group)})" if len(group) > 1 else f"{cost:,}"
+        parts.append(f"{cost_text} - max({fixed.value:,}, {ratio_part:,})")
+    formula = " + ".join(f"({p})" for p in parts) if len(parts) > 1 else parts[0]
     used = [fixed, ratio] + standards
     warnings = list(std_warnings)
 

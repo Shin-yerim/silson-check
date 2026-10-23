@@ -24,7 +24,7 @@ VERSIONS = ROOT / "data" / "processed" / "policy_versions.json"  # 판 목록 �
 RULES = ROOT / "rules" / "rule_table.csv"
 
 # 계산이 맞춰야 할 정답 문항. 한 문항씩 늘린다.
-GOLD_ITEMS = ["Q01", "Q02", "Q03", "Q07", "Q10", "Q05", "Q11", "Q15", "Q12", "Q16", "Q19", "Q21", "Q23", "Q26"]
+GOLD_ITEMS = ["Q01", "Q02", "Q03", "Q07", "Q10", "Q05", "Q11", "Q15", "Q12", "Q16", "Q19", "Q21", "Q23", "Q26", "Q04"]
 
 
 def calc_input_from_gold(item: GoldItem, generations: dict[str, int]) -> CalcInput:
@@ -251,6 +251,48 @@ class NotSupportedGuardTest(unittest.TestCase):
         hist = [HistoryItem(date=date(2026, 4, 1), treatment="outpatient_general", paid_krw=10000)]
         with self.assertRaises(CalcNotSupported):
             calculate(self.q10.model_copy(update={"history": hist}), self.rules)
+
+
+class SameDayItemsTest(unittest.TestCase):
+    """같은 날 여러 항목(리뷰 결정 11). 일반 비급여 통원은 합쳐서 공제 한 번, 3대비급여는 치료마다 공제."""
+
+    @classmethod
+    def setUpClass(cls):
+        GoldItemsTest.setUpClass.__func__(cls)
+
+    def with_items(self, item_id, *extra, **visit_changes):
+        ci = calc_input_from_gold(self.gold[item_id], self.generations)
+        return calculate(vary(ci, items=list(extra), **visit_changes), self.rules)
+
+    def test_gen4_outpatient_and_pharmacy_one_visit(self):
+        """4세대 질병비급여 통원: 외래 10만 + 약국 3만 = 13만 - max(3만, 3.9만) = 91,000."""
+        r = self.with_items("Q10", VisitItem(treatment="outpatient_general", cost_krw=30000, billing_category="nonbenefit"))
+        self.assertEqual((r.amount_status, r.amount_krw), ("computed", 91000))
+
+    def test_gen5_nonsevere_day_cap_after_sum(self):
+        """5세대 비중증: 외래 40만 + 약국 20만 = 60만 - max(5만, 30만) = 30만 → 1일 한도 20만."""
+        r = self.with_items("Q01", VisitItem(treatment="outpatient_general", cost_krw=200000, billing_category="nonbenefit"),
+                            cost_krw=400000)
+        self.assertEqual((r.amount_status, r.amount_krw), ("computed", 200000))
+        self.assertIn("POLICY_VISIT_CAP", r.warnings)
+
+    def test_three_nonbenefit_each_treatment(self):
+        """4세대 3대비급여는 치료행위마다 공제(p.80 ④ 1호). 어깨 10만·발목 8만:
+        (100,000 - max(30,000, 30,000)) + (80,000 - max(30,000, 24,000)) = 70,000 + 50,000 = 120,000.
+        금감원 기준(동일 회차 1개 부위)은 금액이 아니라 주의로만 붙는다."""
+        ci = calc_input_from_gold(self.gold["Q11"], self.generations)
+        second = ci.visit.items[0].model_copy(update={"cost_krw": 80000})
+        r = calculate(vary(ci, cost_krw=100000, items=[second]), self.rules)
+        self.assertEqual((r.amount_status, r.amount_krw), ("computed", 120000))
+        self.assertIn("FSS_ESWT_SAME_SESSION", r.warnings)
+
+    def test_three_nonbenefit_annual_cap_on_total(self):
+        """치료마다 공제한 뒤 합계에 연 350만 원: (300만 - 90만) × 2 = 420만 → 350만."""
+        ci = calc_input_from_gold(self.gold["Q11"], self.generations)
+        second = ci.visit.items[0].model_copy(update={"cost_krw": 3_000_000})
+        r = calculate(vary(ci, cost_krw=3_000_000, items=[second]), self.rules)
+        self.assertEqual((r.amount_status, r.amount_krw), ("computed", 3_500_000))
+        self.assertIn("POLICY_ANNUAL_AMOUNT", r.warnings)
 
 
 class RuleTableTest(unittest.TestCase):

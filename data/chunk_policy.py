@@ -1,7 +1,7 @@
 """약관 PDF 3개를 조항 단위로 잘라 data/processed/chunks.jsonl(Chunk)을 만든다.
 
     python data/chunk_policy.py                      세 약관 전체 → data/processed/chunks.jsonl
-    python data/chunk_policy.py --doc KB_5G_2607     한 약관만
+    python data/chunk_policy.py --doc KB_5G_2607     한 약관만 (다른 문서의 조각은 그대로 둠)
 
 - 원본은 팀 드라이브 구조 그대로인 data/raw/ 한 벌만 쓴다(CONTRACT 1장): PDF는 data/raw/약관/, 검색 대상 쪽은
   data/raw/약관_검색범위.csv의 '포함' 구간만 쓴다.
@@ -28,7 +28,7 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "data"))
 
 from policy_pdf import BROKEN_PARA_MARK, Line, Table, read_page  # noqa: E402
-from schemas import Chunk, write_jsonl  # noqa: E402
+from schemas import Chunk, read_jsonl, write_jsonl  # noqa: E402
 
 RANGES_CSV = ROOT / "data/raw/약관_검색범위.csv"
 POLICY_DIR = ROOT / "data/raw/약관"
@@ -394,8 +394,12 @@ def main(argv: list[str]) -> int:
         cs = chunk_doc(doc)
         print(f"{doc_id}: 조각 {len(cs)}개 (표 {sum(c.chunk_type == 'table' for c in cs)}개)")
         chunks.extend(cs)
-    n = write_jsonl(args.out, chunks)
-    print(f"→ {args.out} ({n}줄)")
+    # 외부기준·분쟁사례 조각(chunk_text.py가 만든 것)과, --doc으로 고르지 않은 약관의 조각은 그대로 둔다
+    out = Path(args.out)
+    done = {c.doc_id for c in chunks}
+    kept = [c for c in read_jsonl(out, Chunk) if c.doc_id not in done] if out.exists() else []
+    n = write_jsonl(out, chunks + kept)
+    print(f"→ {out} ({n}줄: 이번에 만든 약관 조각 {len(chunks)} + 그대로 둔 조각 {len(kept)})")
     return 0
 
 

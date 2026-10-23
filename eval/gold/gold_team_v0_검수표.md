@@ -90,8 +90,8 @@
 
 ## 함께 만든 파일
 
-- `team_documents_v0.json`: 팀 자료 12개의 `SourceDoc` 목록(`data/processed/documents.json` 초안)
-- `team_policy_versions_v0.json`: 판 3개의 `PolicyVersion`(판매 기간·상품코드·검색 대상 쪽은 팀 메타데이터 csv 그대로)
+- `team_documents_v0.json`: 팀 자료 12개의 `SourceDoc` 목록. 2026-10-23에 `data/processed/documents.json`으로 옮겼고, **정본은 `data/processed/`**예요. 이 파일은 정답지를 만들 때 함께 써지는 사본이라 고치지 않아요
+- `team_policy_versions_v0.json`: 판 3개의 `PolicyVersion`(판매 기간·상품코드·검색 대상 쪽은 팀 메타데이터 csv 그대로). 정본은 `data/processed/policy_versions.json`
 
 ## 검수 순서 제안
 

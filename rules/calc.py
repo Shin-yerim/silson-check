@@ -6,13 +6,13 @@ calculate() 안의 순서(위에서 결과가 정해지면 바로 돌려준다):
   2. 같은 날 치료나 영수증 칸이 다른 항목 → CalcNotSupported
   3. 기준·안내 줄(금감원·복지부)로 주의 코드 붙이기. 진료일을 몰라 시행일 전후를 못 가르면 ASK_VISIT_DATE
   4. 7/1 이후 도수치료면 영수증 칸으로 결과 확정(CONTRACT 4.8 표)
-  5. 담보 고르기(영수증 칸·중증·원인 모르면 ASK) → 가입 확인(ASK_COVERAGES / NC_NO_COVERAGE)
+  5. 담보 고르기(영수증 칸·중증·원인 모르면 ASK) → 약관 제외 항목이면 NC_GEN5_NONSEVERE_EXCLUDED → 가입 확인(ASK_COVERAGES / NC_NO_COVERAGE)
   6. 그 담보의 약관 줄 모으기(공제 줄이 없으면 NCALC_OUT_OF_CALC_RANGE, 통원 가입금액 빈칸이면 ASK_SUM_INSURED)
   7. 비용이 비면 ASK_COST
   8. 공제(일반 통원은 같은 날 비용을 합쳐 한 번, 3대비급여는 치료마다) → 통원 1회·1일 한도 → 3대비급여 연간 금액 한도 → CalcResult
 
 숫자(공제액·비율·한도·시행일)는 코드에 쓰지 않고 규칙표에서 읽는다. 아직 다루지 않는 범위는 조용히 틀리지 않도록 CalcNotSupported를 낸다.
-아직 안 한 것: 이전 치료 이력 세기(연간 횟수, 10회 단위, 연 100회), 같은 날 치료가 다른 항목, 5세대 비중증 제외 항목, 약관 면책(피로), 급여 통원.
+아직 안 한 것: 이전 치료 이력 세기(연간 횟수, 10회 단위, 연 100회), 같은 날 치료가 다른 항목, 약관 면책(피로), 급여 통원.
 """
 
 import sys
@@ -55,6 +55,12 @@ NONBENEFIT_COVERAGE = {
     (4, None, "disease"): "disease_nonbenefit",
     (5, "non_severe", "disease"): "nonsevere_disease_nonbenefit",
     (5, "non_severe", "injury"): "nonsevere_injury_nonbenefit",
+}
+
+# 규칙표의 제외 줄(param=excluded)이 걸릴 때 담보별 사유 코드. 여기에 없는 담보의 제외 줄은 사유를 정한 뒤 계산한다.
+EXCLUSION_REASONS = {
+    "nonsevere_injury_nonbenefit": "NC_GEN5_NONSEVERE_EXCLUDED",
+    "nonsevere_disease_nonbenefit": "NC_GEN5_NONSEVERE_EXCLUDED",
 }
 
 # 공제 규칙 종류: 'N만원(고정)과 보장대상의료비의 M%(비율) 중 큰 금액'. 둘 다 있어야 계산한다.
@@ -167,7 +173,9 @@ def _managed_dosu(ci: CalcInput, standards: list[RuleRow], warnings: list[str]) 
             return _result(ci, standards, amount_status="needs_input", warnings=warnings,
                            ask_back=["ASK_SEVERITY"] + (["ASK_DISEASE"] if v.disease is None else []))
         if ci.generation == 5 and v.severity != "severe":
-            raise CalcNotSupported("5세대 비중증 비급여 도수치료(특약2 제외) 처리 전이에요")
+            # 5세대 비중증은 약관 특약2 제외(①층)가 먼저라 약관 계산으로 넘기고, 정부 안내는 주의로만 붙인다(4.8 표, 정답 Q14).
+            warnings.append("DOSU_PERSONAL_NONBENEFIT")
+            return None
         return _result(ci, standards, amount_status="not_covered", reason="NC_PERSONAL_NONBENEFIT",
                        warnings=warnings + ["DOSU_PERSONAL_NONBENEFIT"])
     if v.billing_category == "benefit":
@@ -228,6 +236,13 @@ def calculate(calc_input: CalcInput, rules: list[RuleRow]) -> CalcResult:
     coverage, asks = _pick_coverage(ci)
     if asks:
         return _result(ci, standards, amount_status="needs_input", ask_back=asks + std_asks, warnings=std_warnings)
+    rows = _rows_for(rules, ci, coverage)
+    # 약관 제외 항목은 어느 담보로도 보상되지 않으므로 가입 확인보다 먼저 확정한다(5세대 비중증 특약2, p.100–102).
+    if "excluded" in rows:
+        if coverage not in EXCLUSION_REASONS:
+            raise CalcNotSupported(f"{coverage}의 제외 항목 사유 코드가 정해지지 않았어요")
+        return _result(ci, [rows["excluded"]] + standards, amount_status="not_covered", reason=EXCLUSION_REASONS[coverage],
+                       coverage=coverage, warnings=std_warnings)
     if ci.coverages is None:
         return _result(ci, standards, amount_status="needs_input", coverage=coverage,
                        ask_back=["ASK_COVERAGES"] + std_asks, warnings=std_warnings)
@@ -237,9 +252,6 @@ def calculate(calc_input: CalcInput, rules: list[RuleRow]) -> CalcResult:
                        warnings=std_warnings)
 
     # 6. 그 담보의 약관 줄.
-    rows = _rows_for(rules, ci, coverage)
-    if "excluded" in rows:
-        raise CalcNotSupported(f"{coverage}의 제외 항목(not_covered) 처리 전이에요")
     # 공제 줄이 규칙표에 없으면 금액을 짐작하지 않는다(예: 5세대 비중증 MRI). 보장 여부 안내는 답변이 맡는다.
     if not all(p in rows for p in DEDUCTIBLE_PARAMS):
         return _result(ci, standards, amount_status="not_calculated", reason="NCALC_OUT_OF_CALC_RANGE", coverage=coverage,

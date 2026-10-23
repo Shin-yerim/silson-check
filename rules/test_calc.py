@@ -24,7 +24,7 @@ VERSIONS = ROOT / "data" / "processed" / "policy_versions.json"  # 판 목록 �
 RULES = ROOT / "rules" / "rule_table.csv"
 
 # 계산이 맞춰야 할 정답 문항. 한 문항씩 늘린다.
-GOLD_ITEMS = ["Q01", "Q02", "Q03", "Q07", "Q10", "Q05", "Q11", "Q15", "Q12", "Q16", "Q19", "Q21", "Q23", "Q26", "Q04"]
+GOLD_ITEMS = ["Q01", "Q02", "Q03", "Q07", "Q10", "Q05", "Q11", "Q15", "Q12", "Q16", "Q19", "Q21", "Q23", "Q26", "Q04", "Q13", "Q14", "Q20"]
 
 
 def calc_input_from_gold(item: GoldItem, generations: dict[str, int]) -> CalcInput:
@@ -147,6 +147,27 @@ class OutOfCalcRangeTest(unittest.TestCase):
         ci = base.model_copy(update={"visit": base.visit.model_copy(update={"treatment": "mri"})})
         r = calculate(ci, self.rules)
         self.assertEqual((r.amount_status, r.reason, r.coverage), ("not_calculated", "NCALC_OUT_OF_CALC_RANGE", "nonsevere_mri"))
+
+
+class Gen5NonsevereExclusionTest(unittest.TestCase):
+    """5세대 비중증 특약2 제외 항목(도수·체외충격파·주사 등, p.100–102). 정답 Q13·Q14·Q20 밖의 경계."""
+
+    @classmethod
+    def setUpClass(cls):
+        GoldItemsTest.setUpClass.__func__(cls)
+        cls.q14 = calc_input_from_gold(cls.gold["Q14"], cls.generations)  # 5세대 비중증, 8/12 비급여 도수
+
+    def test_before_0701_dosu_is_policy_exclusion_only(self):
+        """7/1 전 비급여 도수는 관리급여와 무관해 약관 제외 사유만(4.8 표 첫 줄)."""
+        r = calculate(vary(self.q14, visit_date=date(2026, 6, 30), cost_krw=80000), self.rules)
+        self.assertEqual((r.amount_status, r.reason), ("not_covered", "NC_GEN5_NONSEVERE_EXCLUDED"))
+        self.assertNotIn("DOSU_PERSONAL_NONBENEFIT", r.warnings)
+
+    def test_exclusion_needs_no_coverage_list(self):
+        """특약2 제외 항목은 어느 담보로도 보상되지 않아, 증권 담보 목록을 몰라도 되묻지 않고 확정한다."""
+        q13 = calc_input_from_gold(self.gold["Q13"], self.generations)
+        r = calculate(q13.model_copy(update={"coverages": None}), self.rules)
+        self.assertEqual((r.amount_status, r.reason), ("not_covered", "NC_GEN5_NONSEVERE_EXCLUDED"))
 
 
 def vary(ci: CalcInput, **visit_changes) -> CalcInput:

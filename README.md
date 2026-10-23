@@ -21,6 +21,7 @@ python schemas.py      # "문제 없음"이 나오면 준비 끝
 ## 변경 이력
 | 날짜 | 내용 | PR |
 |---|---|---|
+| 2026-10-23 | 화면: 증권 PDF 올리기를 data/certificate.py(read_certificate)와 연결. 읽은 담보·가입금액·통원 한도를 표로 보여 주고 그대로 씀. 상품명·가입일은 증권에 있으면 읽고, 없으면 양식으로(읽은 담보를 모두 파는 판을 상품명 목록 맨 앞에). 못 읽으면 직접 입력으로 | (main 직접 반영) |
 | 2026-10-23 | 화면: 영수증 칸을 치료로 정할 수 있으면(근골격 체외충격파·증식치료·그 밖의 근골격 이학요법·비급여 주사, 관리급여 시행일 전 도수치료) 비급여로 채우고 칸을 숨김('영수증에 다르게 찍혔어요'로 변경 가능). 시행일은 규칙표에서 읽음. 7/1 이후 도수·MRI·그 밖의 진료만 영수증 칸을 물음. 계산 코드는 그대로 | (main 직접 반영) |
 | 2026-10-23 | 외부기준 5개·분쟁사례 4건을 항목·문답 단위로 잘라(data/chunk_text.py) chunks.jsonl에 45조각을 더함(약관 502 + 외부 45 = 547). 기준·안내는 effective_from을 채움. chunk_policy.py는 약관 밖 조각을 지우지 않게, check_chunks.py는 문서 목록 일치·시행일 필터까지 보게 함 | [#10](https://github.com/JJW000719/LG-CNS-KG-Project-2/pull/10) |
 | 2026-10-23 | 증권 읽기 data/certificate.py(read_certificate: 담보·가입금액·통원 한도와 상품명·계약일, 못 읽은 칸은 missing)와 테스트 9개(data/test_certificate.py)를 더함. 팀 증권에서 담보 8개가 정답 Q26 증권 값과 같게 읽힘 | [#13](https://github.com/JJW000719/LG-CNS-KG-Project-2/pull/13) |

@@ -3,7 +3,7 @@
 증권(또는 상품명·가입일) + 질문 + 진료 정보 → UserInput → answer() → 3층 답변·근거 쪽·원문 보기.
 - answer()는 retrieval/pipeline.py(검색·답변 담당)가 올라오면 그걸 쓰고, 없으면 app/demo_answer.py의 임시 흐름(검색·LLM 없이 계산만)을 쓴다.
 - 질문·질환명은 mask_pii()로 가린 뒤 넘긴다. 입력과 답변은 저장하지 않는다(세션이 끝나면 사라짐).
-- 증권 PDF 읽기(data/certificate.py)는 아직 없어서, 지금은 상품명·가입일·담보를 직접 입력한다.
+- 증권 PDF를 올리면 data/certificate.py가 담보·가입금액·통원 한도(있으면 상품명·가입일도)를 읽는다. 못 읽은 칸만 양식으로 받는다.
 """
 
 from __future__ import annotations
@@ -24,6 +24,7 @@ from schemas import (  # noqa: E402
     HistoryItem, UserInput, VisitInfo, mask_pii, read_jsonl,
 )
 from app import demo_answer  # noqa: E402
+from data.certificate import CertificateRead, read_certificate  # noqa: E402
 from data.versions import select_version  # noqa: E402
 from rules.calc import MANAGED_DOSU_GROUP  # noqa: E402
 
@@ -82,28 +83,61 @@ def fmt(labels: dict[str, str]):
 
 
 # ---------------------------------------------------------------- 입력
+def read_uploaded(up) -> CertificateRead | None:
+    """올린 증권 PDF를 읽는다(data/certificate.py). 파일은 디스크에 저장하지 않고 메모리에서만 읽는다."""
+    try:
+        read = read_certificate(up)
+    except Exception as e:  # noqa: BLE001  PDF가 아니거나 깨진 파일이어도 화면은 멈추지 않는다
+        st.error(f"증권을 읽지 못했어요({type(e).__name__}). 아래에 직접 입력해 주세요.")
+        return None
+    if not read.coverages:
+        st.warning("증권에서 담보를 찾지 못했어요. 보장내용(보상종목·가입금액) 쪽이 든 증권인지 확인하거나, 아래에 직접 입력해 주세요.")
+        return None
+    st.success(f"증권에서 담보 {len(read.coverages)}개를 읽었어요. 올린 파일은 저장하지 않아요.")
+    st.dataframe([{"담보": COVERAGE_LABELS.get(c.code, c.code),
+                   "가입금액": f"{c.annual_limit_krw:,}원" if c.annual_limit_krw else "",
+                   "통원 한도": (f"{c.outpatient_cap_krw:,}원 ({'1일당' if c.outpatient_cap_basis == 'per_day' else '1회당'})"
+                               if c.outpatient_cap_krw else "-")} for c in read.coverages],
+                 hide_index=True, use_container_width=True)
+    if read.unknown_coverages:
+        st.caption("담보로 알아보지 못한 줄: " + ", ".join(read.unknown_coverages))
+    return read
+
+
 def certificate_form() -> Certificate | None:
     st.subheader("1. 보험증권")
-    up = st.file_uploader("증권 PDF 올리기 (준비 중)", type=["pdf"], help="증권 읽기 기능이 붙기 전까지는 아래에 직접 입력해 주세요.")
-    if up is not None:
-        st.info("증권 자동 읽기는 아직 준비 중이에요. 증권에 적힌 상품명·가입일·담보를 아래에 입력해 주세요. 올린 파일은 저장하지 않아요.")
+    up = st.file_uploader("증권 PDF 올리기 (선택)", type=["pdf"],
+                          help="보장내용 쪽이 있는 증권이면 담보·가입금액·통원 한도를 읽어요. 이름·주민번호는 읽지 않아요.")
+    read = read_uploaded(up) if up is not None else None
     names = [v.product_name for v in demo_answer.versions()]
-    choice = st.selectbox("상품명", names + ["직접 입력"],
-                          help="증권 맨 위에 적힌 상품명이에요. 끝의 (26.02) 같은 판 표시로 약관을 골라요. 몇 세대인지는 몰라도 돼요.")
-    product = st.text_input("상품명 직접 입력", "") if choice == "직접 입력" else choice
+    if read:  # 증권에서 읽은 담보를 모두 파는 판을 앞에 둔다(예: 5세대 담보면 26.07판). 판은 여전히 증권 값으로만 정한다.
+        codes = {c.code for c in read.coverages}
+        names.sort(key=lambda n: not any(v.product_name == n and codes <= set(v.coverages_offered) for v in demo_answer.versions()))
+    if read and read.product_name:
+        product = read.product_name
+        st.caption(f"상품명(증권에서 읽음): {product}")
+    else:
+        choice = st.selectbox("상품명", names + ["직접 입력"],
+                              help="증권 맨 위에 적힌 상품명이에요. 끝의 (26.02) 같은 판 표시로 약관을 골라요. 몇 세대인지는 몰라도 돼요.")
+        product = st.text_input("상품명 직접 입력", "") if choice == "직접 입력" else choice
     # 직접 입력한 상품명도 판 고르기와 같은 규칙(띄어쓰기 무시, (26.2) → 26.02)으로 판을 찾아 담보 기본값을 채운다.
     pick = select_version(Certificate(insurer="KB손해보험", product_name=product, source="form", masked=True), demo_answer.versions()) if product else None
     v = next((v for v in demo_answer.versions() if pick and pick.status == "ok" and v.doc_id == pick.doc_id), None)
 
-    # 아래 값은 원래 증권에서 자동으로 읽는다(data/certificate.py 준비 중). 사용자가 몰라도 되게 기본값을 채우고 접어 둔다.
+    # 증권을 올리면 읽은 값을, 아니면 기본값을 채우고 접어 둔다.
     with st.expander("증권 내용 직접 수정 (선택)"):
-        st.caption("몰라도 괜찮아요. 비워 두거나 기본값 그대로 두면 돼요. 증권 자동 읽기가 붙으면 여기가 자동으로 채워져요.")
-        insurer = st.text_input("보험사", "KB손해보험")
-        contract = st.date_input("가입일(계약일) · 모르면 비워 두세요", value=None,
+        st.caption("몰라도 괜찮아요. 비워 두거나 기본값 그대로 두면 돼요. 증권 PDF를 올리면 읽은 값이 채워져요.")
+        insurer = st.text_input("보험사", (read.insurer if read else None) or "KB손해보험")
+        contract = st.date_input("가입일(계약일) · 모르면 비워 두세요", value=read.contract_date if read else None,
                                  min_value=date(2000, 1, 1), max_value=date(2030, 12, 31))
-        covs = st.multiselect("가입한 담보 · 기본값은 이 상품의 담보 전체", list(COVERAGE_LABELS),
-                              default=v.coverages_offered if v else [], format_func=COVERAGE_LABELS.get, key=f"covs_{product}")
-        cap = st.number_input("통원 1회(5세대 비중증은 1일)당 가입금액(원) · 기본 20만 원", min_value=0, value=200000, step=10000)
+        if read:  # 담보·한도는 증권에서 읽은 값을 그대로 쓴다
+            st.caption("담보·가입금액·통원 한도는 올린 증권에서 읽은 값을 써요.")
+        else:
+            covs = st.multiselect("가입한 담보 · 기본값은 이 상품의 담보 전체", list(COVERAGE_LABELS),
+                                  default=v.coverages_offered if v else [], format_func=COVERAGE_LABELS.get, key=f"covs_{product}")
+            cap = st.number_input("통원 1회(5세대 비중증은 1일)당 가입금액(원) · 기본 20만 원", min_value=0, value=200000, step=10000)
+    if read:
+        return read.to_certificate(insurer=insurer.strip() or "KB손해보험", product_name=product or None, contract_date=contract)
     if not product and contract is None:
         return None
     is_g5 = v is not None and v.generation == 5

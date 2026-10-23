@@ -394,13 +394,13 @@ class PublicEvidenceTest(unittest.TestCase):
         policy = [self.rc(i, cid) for i, cid in enumerate(
             ["KB_4G_2602-p079-02", "KB_4G_2602-p079-01", "KB_4G_2602-p080-01", "KB_4G_2602-p075-03",
              "KB_4G_2602-p080-02", "KB_4G_2602-p080-03"], 1)]
-        public = [self.rc(1, "FSS_ESWT_2607-p001-01"), self.rc(2, "FSS_CASE_157-p001-01")]  # 사례는 관련 용어 없음
+        public = [self.rc(1, "FSS_ESWT_2607-p001-91"), self.rc(2, "FSS_CASE_157-p001-91")]  # 사례는 관련 용어 없음
         terms = ["체외충격파", "3대비급여"]  # 약관 후보 6개가 모두 관련 있어 5칸을 넘칠 때
         got = P.select_evidence(policy, self.cm, None, terms, 5, public_candidates=public)
         ids = [r.chunk_id for r in got]
         self.assertEqual(len(ids), 5)
-        self.assertIn("FSS_ESWT_2607-p001-01", ids)          # 관련 있는 공개 기준은 칸을 받는다
-        self.assertNotIn("FSS_CASE_157-p001-01", ids)        # 관련 없는 것은 칸이 남아도 넣지 않는다
+        self.assertIn("FSS_ESWT_2607-p001-91", ids)          # 관련 있는 공개 기준은 칸을 받는다
+        self.assertNotIn("FSS_CASE_157-p001-91", ids)        # 관련 없는 것은 칸이 남아도 넣지 않는다
         self.assertEqual(sum(r.layer == "policy" for r in got), 4)
         self.assertEqual([r.rank for r in got], [1, 2, 3, 4, 5])
         # 공개 기준 후보가 없으면 약관이 k칸을 다 쓴다
@@ -416,7 +416,7 @@ class PublicEvidenceTest(unittest.TestCase):
         self.assertEqual(got, [])
 
     def test_txt_citation_label_uses_article(self):
-        r = self.rc(1, "FSS_ESWT_2607-p001-01")
+        r = self.rc(1, "FSS_ESWT_2607-p001-91")
         label = P.cite_label(r, self.cm)
         self.assertNotIn("쪽 없음", label)
         self.assertTrue(label.endswith("· 3. ㈏ 치료횟수·방법"), label)
@@ -449,10 +449,29 @@ class GuardInFlowTest(unittest.TestCase):
         r2 = a.search_scope.retrieved[1]
         self.assertTrue(any(c.chunk_id == r2.chunk_id for c in policy.citations))  # [2]가 인용으로 들어감
         self.assertNotIn("청구 서류", public.text)               # 약관 근거만 있는 ② 문장은 뺌
-        self.assertIn(P.NO_PUBLIC_DOCS, public.text)              # 외부기준 원문이 없다는 사실을 적음
+        documents = P.load_documents()
+        has_public_docs = any(documents[d].layer != "policy" for d in a.search_scope.doc_ids_searched)
+        if has_public_docs:  # PR #10 뒤: 외부기준이 검색 대상이면 '원문이 없다'고 하지 않는다
+            self.assertNotIn(P.NO_PUBLIC_DOCS, public.text)
+        else:                # 외부기준 원문이 없으면 그 사실을 적는다
+            self.assertIn(P.NO_PUBLIC_DOCS, public.text)
         self.assertTrue(all(c.layer != "policy" for c in public.citations))
         self.assertNotIn("2023년", unknown.text)
         self.assertEqual((a.shown_status, a.shown_amount_krw), ("computed", 50000))
+
+
+    def test_guards_without_public_documents(self):
+        """공개 기준을 검색하지 않아도 약관만 근거로 든 ② 문장을 제거한다."""
+        config = FINAL.model_copy(update={"index_layers": ["policy"]})
+        a = P.answer(gold_items()["Q07"].input, config)
+        public = a.layers[1]
+        self.assertTrue(a.search_scope.doc_ids_searched)
+        documents = P.load_documents()
+        self.assertTrue(all(documents[d].layer == "policy" for d in a.search_scope.doc_ids_searched))
+        self.assertIn(P.NO_PUBLIC_DOCS, public.text)
+        self.assertNotIn("청구 서류", public.text)
+        self.assertFalse(public.citations)
+        self.assertEqual(a.calc.amount_krw, a.shown_amount_krw)
 
 
 if __name__ == "__main__":

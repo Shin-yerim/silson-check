@@ -69,18 +69,18 @@ def use_fake_embedding(test: unittest.TestCase) -> Path:
 
 
 def synthetic_external_chunks() -> list[Chunk]:
-    """외부기준·안내·사례 조각(데이터 담당이 아직 안 올림)을 흉내 낸 합성 조각. 시행일 경계 시험용."""
+    """외부기준·안내·사례를 흉내 낸 합성 조각(시행일 경계 시험용). id는 실제 조각(PR #10)과 겹치지 않게 -p001-9x."""
     return [
-        Chunk(chunk_id="FSS_ESWT_2607-p001-01", doc_id="FSS_ESWT_2607", layer="fss_standard", page_pdf=1,
+        Chunk(chunk_id="FSS_ESWT_2607-p001-91", doc_id="FSS_ESWT_2607", layer="fss_standard", page_pdf=1,
               effective_from=date(2026, 7, 1), article="3. ㈏ 치료횟수·방법",
               text="체외충격파 분쟁조정기준: 치료대상 7개 부위별로 각 6회, 연간 12회 이내, 주 1회"),
-        Chunk(chunk_id="MOHW_MANUAL_QA_2607-p001-01", doc_id="MOHW_MANUAL_QA_2607", layer="notice", page_pdf=1,
+        Chunk(chunk_id="MOHW_MANUAL_QA_2607-p001-91", doc_id="MOHW_MANUAL_QA_2607", layer="notice", page_pdf=1,
               effective_from=date(2026, 7, 1), article="Q7",
               text="7월 1일 이후 비급여 도수치료는 개인적 필요에 따른 것으로 분류되어 실손보험이 적용되지 않습니다"),
         Chunk(chunk_id="FSS_OLD_2601-p001-01", doc_id="FSS_OLD_2601", layer="fss_standard", page_pdf=1,
               effective_from=date(2026, 1, 16), effective_to=date(2026, 6, 30),
               text="2026년 6월 30일까지 적용되던 옛 기준 (합성)"),
-        Chunk(chunk_id="FSS_CASE_157-p001-01", doc_id="FSS_CASE_157", layer="fss_case", page_pdf=1,
+        Chunk(chunk_id="FSS_CASE_157-p001-91", doc_id="FSS_CASE_157", layer="fss_case", page_pdf=1,
               text="관절강 내 무릎 주사 비급여 주사료 분쟁 사례 (합성)"),
     ]
 
@@ -100,6 +100,11 @@ class SearchTest(unittest.TestCase):
         p = patch.object(S, "load_chunks", return_value=self.chunks)
         p.start()
         self.addCleanup(p.stop)
+
+    def test_synthetic_chunk_ids_do_not_collide(self):
+        synthetic_ids = [c.chunk_id for c in synthetic_external_chunks()]
+        self.assertEqual(len(synthetic_ids), len(set(synthetic_ids)))
+        self.assertFalse(set(synthetic_ids) & {c.chunk_id for c in self.real})
 
     def test_chroma_where_matches_chunk_passes(self):
         """영구 색인의 chroma_where 결과 = chunk_passes 결과 (판·진료일·층 36가지)."""
@@ -170,6 +175,15 @@ class SearchTest(unittest.TestCase):
         self.assertNotEqual(col3.id, col2.id, "청크가 바뀌면 색인을 다시 만들어요")
         self.assertEqual(FakeEmbedding.calls, first + 1, "바뀐 청크 1개만 새로 임베딩해요")
         self.assertEqual(col3.count(), len(changed))
+
+        # 재청킹으로 ID가 바뀌고 다른 조각이 삭제돼도 이전 ID가 색인에 남지 않아야 한다.
+        rechunked = changed[:-1]
+        old_id = rechunked[0].chunk_id
+        rechunked[0] = rechunked[0].model_copy(update={"chunk_id": old_id + "-rechunked"})
+        S._index_cache.clear()
+        col4 = S.get_vector_index(FAKE, chunks=rechunked)
+        self.assertEqual(set(col4.get()["ids"]), {c.chunk_id for c in rechunked})
+        self.assertNotIn(old_id, col4.get()["ids"])
 
     def test_bm25_scores_unchanged(self):
         """BM25 캐시를 거쳐도 점수·순위는 BM25Okapi를 직접 돌린 것과 같다."""

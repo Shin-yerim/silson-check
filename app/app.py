@@ -24,6 +24,7 @@ from schemas import (  # noqa: E402
     HistoryItem, UserInput, VisitInfo, mask_pii, read_jsonl,
 )
 from app import demo_answer  # noqa: E402
+from data.versions import select_version  # noqa: E402
 
 try:  # 진짜 입구(검색·답변 담당). 아직 없으면 임시 흐름을 쓴다.
     from retrieval.pipeline import answer as real_answer  # type: ignore
@@ -58,7 +59,9 @@ def certificate_form() -> Certificate | None:
     choice = st.selectbox("상품명", names + ["직접 입력"],
                           help="증권 맨 위에 적힌 상품명이에요. 끝의 (26.02) 같은 판 표시로 약관을 골라요. 몇 세대인지는 몰라도 돼요.")
     product = st.text_input("상품명 직접 입력", "") if choice == "직접 입력" else choice
-    v = next((v for v in demo_answer.versions() if v.product_name == product), None)
+    # 직접 입력한 상품명도 판 고르기와 같은 규칙(띄어쓰기 무시, (26.2) → 26.02)으로 판을 찾아 담보 기본값을 채운다.
+    pick = select_version(Certificate(insurer="KB손해보험", product_name=product, source="form", masked=True), demo_answer.versions()) if product else None
+    v = next((v for v in demo_answer.versions() if pick and pick.status == "ok" and v.doc_id == pick.doc_id), None)
 
     # 아래 값은 원래 증권에서 자동으로 읽는다(data/certificate.py 준비 중). 사용자가 몰라도 되게 기본값을 채우고 접어 둔다.
     with st.expander("증권 내용 직접 수정 (선택)"):

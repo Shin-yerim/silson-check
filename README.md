@@ -10,7 +10,7 @@
 ## 변경 이력
 | 날짜 | 내용 | PR |
 |---|---|---|
-| 2026-10-23 | 규칙표 v0(`rules/rule_table.csv` 65줄: 5세대 31줄의 쪽을 26.07 원문과 대조, 3대비급여 주사료·MRI 공제 11줄 추가)과 계산 함수(`rules/calc.py`: 7/1 도수치료 분기, 입력 조건·담보 가입 확인, 되묻기, 통원·연간 한도, 미구현은 `CalcNotSupported`), 테스트 21개(`rules/test_calc.py`)를 올림 | [#7](https://github.com/JJW000719/LG-CNS-KG-Project-2/pull/7) |
+| 2026-10-23 | 규칙표 v0(`rules/rule_table.csv` 65줄: 5세대 31줄의 쪽을 26.07 원문과 대조, 3대비급여 주사료·MRI 공제 11줄 추가)과 계산 함수(`rules/calc.py`: 7/1 도수치료 분기, 입력 조건·담보 가입 확인, 되묻기, 통원·연간 한도, 미구현은 `CalcNotSupported`), 테스트 25개(`rules/test_calc.py`)를 올림 | [#7](https://github.com/JJW000719/LG-CNS-KG-Project-2/pull/7) |
 | 2026-10-23 | 팀 정답 Q10 질문을 '진찰·비급여 초음파 검사'로 바꾸고 reviewed로 표시(30문항 모두 검수 완료) | (main 직접 반영) |
 | 2026-10-23 | 팀 정답 30문항 검수: 근거 쪽을 팀 PDF·txt로 대조하고 금액 10문항 재계산. 29문항 reviewed(검수 이윤지), Q10은 질문 문구 결정 전이라 draft. Q17 조항 표시 정정, 검수표에 '검수 결과' 절 추가 | (main 직접 반영) |
 | 2026-10-23 | 팀 데이터(rag_4팀_데이터)를 data/raw/에 올림. 증권은 개인정보 제거본이라 파일명에 "_개인정보제거"를 붙이고 README.txt를 맞춤 | (main 직접 반영) |

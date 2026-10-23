@@ -2,8 +2,8 @@
 
 흐름에서의 자리: 판 고르기(VersionPick) → build_calc_input()이 CalcInput을 만듦 → **calculate()** → 검색·답변이 CalcResult를 답변 ①층에 옮김.
 calculate() 안의 순서(위에서 결과가 정해지면 바로 돌려준다):
-  1. 입력 조건: 판·세대 모름 → ASK_CERTIFICATE, 입원 → OOS_INPATIENT, 입원/통원 모름 → ASK_VISIT_TYPE
-  2. 같은 날 치료 종류가 다른 항목 → CalcNotSupported
+  1. 입력 조건: 입원 → OOS_INPATIENT, 판·세대 모름 → ASK_CERTIFICATE, 입원/통원 모름 → ASK_VISIT_TYPE, 치료 모름 → ASK_TREATMENT
+  2. 같은 날 치료나 영수증 칸이 다른 항목 → CalcNotSupported
   3. 기준·안내 줄(금감원·복지부)로 주의 코드 붙이기. 진료일을 몰라 시행일 전후를 못 가르면 ASK_VISIT_DATE
   4. 7/1 이후 도수치료면 영수증 칸으로 결과 확정(CONTRACT 4.8 표)
   5. 담보 고르기(영수증 칸·중증·원인 모르면 ASK) → 가입 확인(ASK_COVERAGES / NC_NO_COVERAGE)
@@ -67,7 +67,7 @@ CAP_PARAMS = ("cap_per_day_krw", "cap_per_visit_krw")
 # 연간 금액(annual_amount_krw)은 이력이 없으면 이번 금액에만 걸면 되므로 여기서 직접 적용한다.
 COUNTER_PARAMS = ("annual_amount_krw", "annual_count", "first_block_count", "review_block_count")
 
-# 연 100회(5세대 비중증은 100일) 통원 한도. 이력을 모르면(None) 계산하고, 이력이 들어오면 세기 전이라 멈춘다(10/23 결정 Q17).
+# 연 100회(5세대 비중증은 100일) 통원 한도. 이력을 모르면(None) 계산하고, 이력이 들어오면 세기 전이라 멈춘다(10/23 리뷰 결정 17).
 VISIT_LIMIT_PARAM = "annual_visit_limit"
 
 
@@ -129,8 +129,8 @@ def _coverage_item(ci: CalcInput, coverage: str):
 
 def _evidence(used: list[RuleRow], doc_id: str | None) -> list[Evidence]:
     """쓴 규칙 줄의 근거.
-    - 여러 판을 묶은 약관 줄은 고른 판의 문서로 적는다. 묶은 줄은 모든 판에서 쪽이 같다는 전제다(10/23 결정 Q19).
-    - (문서, 쪽, 인용문)이 같으면 한 번만 적고, 같은 쪽에 인용 있는 근거가 있으면 인용 없는 것은 뺀다(Q5)."""
+    - 여러 판을 묶은 약관 줄은 고른 판의 문서로 적는다. 묶은 줄은 모든 판에서 쪽이 같다는 전제다(10/23 리뷰 결정 19).
+    - (문서, 쪽, 인용문)이 같으면 한 번만 적고, 같은 쪽에 인용 있는 근거가 있으면 인용 없는 것은 뺀다(리뷰 결정 5)."""
     out = []
     for r in used:
         e = r.evidence
@@ -163,6 +163,9 @@ def _managed_dosu(ci: CalcInput, standards: list[RuleRow], warnings: list[str]) 
         return None
     v = ci.visit
     if v.billing_category == "nonbenefit":
+        if ci.generation == 5 and v.severity is None:
+            return _result(ci, standards, amount_status="needs_input", warnings=warnings,
+                           ask_back=["ASK_SEVERITY"] + (["ASK_DISEASE"] if v.disease is None else []))
         if ci.generation == 5 and v.severity != "severe":
             raise CalcNotSupported("5세대 비중증 비급여 도수치료(특약2 제외) 처리 전이에요")
         return _result(ci, standards, amount_status="not_covered", reason="NC_PERSONAL_NONBENEFIT",
@@ -184,18 +187,21 @@ def calculate(calc_input: CalcInput, rules: list[RuleRow]) -> CalcResult:
     """
     ci, v = calc_input, calc_input.visit
 
-    # 1. 입력 조건. 판·세대를 모르면 어느 약관 줄도 고를 수 없다.
-    if ci.doc_id is None or ci.generation is None:
-        return CalcResult(amount_status="needs_input", ask_back=["ASK_CERTIFICATE"])
+    # 1. 입력 조건. 입원은 어느 판이든 범위 밖이라 가장 먼저 본다. 판·세대를 모르면 어느 약관 줄도 고를 수 없다.
+    items = v.all_items()
     if v.visit_type == "inpatient":
         return CalcResult(amount_status="out_of_scope", reason="OOS_INPATIENT")
+    if ci.doc_id is None or ci.generation is None:
+        return CalcResult(amount_status="needs_input", ask_back=["ASK_CERTIFICATE"])
     if v.visit_type is None:
         return CalcResult(amount_status="needs_input", ask_back=["ASK_VISIT_TYPE"])
+    # 치료를 모르면 담보·7/1 분기·금감원 기준을 하나도 정할 수 없다(일반 통원으로 짐작하지 않는다).
+    if any(it.treatment is None for it in items):
+        return CalcResult(amount_status="needs_input", ask_back=["ASK_TREATMENT"])
 
-    # 2. 같은 날 다른 치료가 섞이면 항목별 판정·합치기가 필요하다(아직 안 함). 아래 판정은 모두 첫 항목의 치료로 한다.
-    items = v.all_items()
-    if len({it.treatment for it in items}) > 1:
-        raise CalcNotSupported("같은 날 치료 종류가 다른 항목을 판정·합치는 계산 전이에요(visit.items)")
+    # 2. 같은 날 치료나 영수증 칸이 다른 항목이 섞이면 항목별 판정·합치기가 필요하다(아직 안 함). 아래 판정은 첫 항목으로 한다.
+    if len({(it.treatment, it.billing_category) for it in items}) > 1:
+        raise CalcNotSupported("같은 날 치료나 영수증 칸이 다른 항목을 판정·합치는 계산 전이에요(visit.items)")
 
     # 3. 기준·안내는 금액을 바꾸지 않고 주의 코드(답변 ②층)만 붙인다.
     standards = _standard_rows(rules, ci)
@@ -273,7 +279,7 @@ def calculate(calc_input: CalcInput, rules: list[RuleRow]) -> CalcResult:
             amount = cap
             warnings.append("POLICY_VISIT_CAP")
 
-    # 3대비급여 연간 금액 한도. 여기까지 왔다면 이력이 없으므로(첫 청구) 이번 금액에만 건다(10/23 결정 Q18).
+    # 3대비급여 연간 금액 한도. 여기까지 왔다면 이력이 없으므로(첫 청구) 이번 금액에만 건다(10/23 리뷰 결정 18).
     annual = rows.get("annual_amount_krw")
     if annual:
         used.append(annual)

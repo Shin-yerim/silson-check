@@ -16,15 +16,15 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from schemas import CalcInput, GoldItem, PolicyVersion, load_rule_table, read_jsonl  # noqa: E402
-from rules.calc import calculate  # noqa: E402
+from schemas import CalcInput, GoldItem, HistoryItem, PolicyVersion, RuleRow, VisitItem, load_rule_table, read_jsonl  # noqa: E402
+from rules.calc import CalcNotSupported, calculate  # noqa: E402
 
 GOLD = ROOT / "eval" / "gold" / "gold_team_v0.jsonl"
 VERSIONS = ROOT / "eval" / "gold" / "team_policy_versions_v0.json"
 RULES = ROOT / "rules" / "rule_table.csv"
 
 # 계산이 맞춰야 할 정답 문항. 한 문항씩 늘린다.
-GOLD_ITEMS = ["Q01", "Q03", "Q07", "Q10", "Q05", "Q11", "Q15", "Q12", "Q16", "Q19"]
+GOLD_ITEMS = ["Q01", "Q02", "Q03", "Q07", "Q10", "Q05", "Q11", "Q15", "Q12", "Q16", "Q19", "Q21", "Q23"]
 
 
 def calc_input_from_gold(item: GoldItem, generations: dict[str, int]) -> CalcInput:
@@ -62,6 +62,29 @@ class GoldItemsTest(unittest.TestCase):
                 self.assertEqual(result.reason, exp.reason)
                 self.assertLessEqual(set(exp.must_ask), set(result.ask_back), "되묻기 코드가 빠졌어요")
                 self.assertLessEqual(set(exp.must_warn), set(result.warnings), "주의 코드가 빠졌어요")
+
+
+    # 아직 고칠 수 없어 기대와 다르게 나오는 문항. 고치면 여기서 지운다.
+    KNOWN_MISMATCH = {
+        "Q17": "피로 면책: 질환명으로 면책을 판단할 정보가 입력에 없음(팀 결정 대기)",
+        "Q24": "관리급여 도수 16회째 주의(DOSU_MANAGED_LIMIT): 이력 세기 전",
+    }
+
+    def test_no_silent_wrong(self):
+        """판이 정해진 정답 문항은 모두 정답과 같거나, CalcNotSupported로 멈춰야 한다. 그럴듯한 다른 결과를 내면 실패."""
+        for item_id, item in self.gold.items():
+            exp = item.expected
+            if exp.doc_id is None or item_id in self.KNOWN_MISMATCH:
+                continue
+            with self.subTest(item_id):
+                try:
+                    r = calculate(calc_input_from_gold(item, self.generations), self.rules)
+                except CalcNotSupported:
+                    continue
+                self.assertEqual((r.amount_status, r.amount_krw, r.reason), (exp.amount_status, exp.amount_krw, exp.reason))
+                self.assertLessEqual(set(exp.must_ask), set(r.ask_back))
+                self.assertLessEqual(set(exp.must_warn), set(r.warnings))
+                self.assertEqual(len(r.ask_back), len(set(r.ask_back)), "되묻기 코드가 중복됐어요")
 
 
 class ManagedDosuBoundaryTest(unittest.TestCase):
@@ -109,6 +132,126 @@ class OutOfCalcRangeTest(unittest.TestCase):
         ci = base.model_copy(update={"visit": base.visit.model_copy(update={"treatment": "mri"})})
         r = calculate(ci, self.rules)
         self.assertEqual((r.amount_status, r.reason, r.coverage), ("not_calculated", "NCALC_OUT_OF_CALC_RANGE", "nonsevere_mri"))
+
+
+def vary(ci: CalcInput, **visit_changes) -> CalcInput:
+    """진료 칸 몇 개만 바꾼 복사본."""
+    return ci.model_copy(update={"visit": ci.visit.model_copy(update=visit_changes)})
+
+
+class InputConditionTest(unittest.TestCase):
+    """calculate()가 직접 보는 입력 조건: 판, 입원/통원, 담보 가입, 통원 가입금액(10/23 결정 Q4·Q16)."""
+
+    @classmethod
+    def setUpClass(cls):
+        GoldItemsTest.setUpClass.__func__(cls)
+        cls.q10 = calc_input_from_gold(cls.gold["Q10"], cls.generations)  # 4세대 질병비급여 통원 10만 원
+        cls.q19 = calc_input_from_gold(cls.gold["Q19"], cls.generations)  # 4세대 24.01 체외충격파 10만 원
+
+    def assert_status(self, ci, status, reason=None, ask=None):
+        r = calculate(ci, self.rules)
+        self.assertEqual((r.amount_status, r.reason), (status, reason))
+        if ask:
+            self.assertIn(ask, r.ask_back)
+
+    def test_version_unknown_asks_certificate(self):
+        self.assert_status(self.q10.model_copy(update={"doc_id": None, "generation": None}), "needs_input", ask="ASK_CERTIFICATE")
+
+    def test_inpatient_out_of_scope(self):
+        self.assert_status(vary(self.q10, visit_type="inpatient"), "out_of_scope", "OOS_INPATIENT")
+
+    def test_visit_type_unknown_asks(self):
+        self.assert_status(vary(self.q10, visit_type=None), "needs_input", ask="ASK_VISIT_TYPE")
+
+    def test_coverages_unknown_asks(self):
+        self.assert_status(self.q19.model_copy(update={"coverages": None}), "needs_input", ask="ASK_COVERAGES")
+
+    def test_coverage_not_enrolled(self):
+        covs = [c for c in self.q19.coverages if c.code != "three_nonbenefit"]
+        self.assert_status(self.q19.model_copy(update={"coverages": covs}), "not_covered", "NC_NO_COVERAGE")
+
+    def test_sum_insured_unknown_asks(self):
+        covs = [c.model_copy(update={"outpatient_cap_krw": None}) if c.code == "disease_nonbenefit" else c for c in self.q10.coverages]
+        self.assert_status(self.q10.model_copy(update={"coverages": covs}), "needs_input", ask="ASK_SUM_INSURED")
+
+
+class LimitAndEvidenceTest(unittest.TestCase):
+    """첫 청구의 연간 금액 한도(Q18)와 근거 보존(Q5·Q19)."""
+
+    @classmethod
+    def setUpClass(cls):
+        GoldItemsTest.setUpClass.__func__(cls)
+
+    def test_first_claim_annual_amount_cap(self):
+        """3대비급여 연 350만 원은 첫 청구에도 걸린다: 10,000,000 - max(30,000, 3,000,000) = 7,000,000 → 3,500,000."""
+        ci = vary(calc_input_from_gold(self.gold["Q07"], self.generations), cost_krw=10_000_000)
+        r = calculate(ci, self.rules)
+        self.assertEqual((r.amount_status, r.amount_krw), ("computed", 3_500_000))
+        self.assertIn("POLICY_ANNUAL_AMOUNT", r.warnings)
+
+    def test_evidence_keeps_quote(self):
+        """같은 쪽의 공제 고정액 줄 인용이 비율 줄(인용 없음)에 덮이지 않는다."""
+        r = calculate(calc_input_from_gold(self.gold["Q10"], self.generations), self.rules)
+        p78 = [e for e in r.evidence if e.page_pdf == 78]
+        self.assertTrue(p78 and all(e.quote for e in p78), p78)
+
+    def test_evidence_uses_selected_version(self):
+        """여러 판을 묶은 줄의 근거 문서는 고른 판(Q19 = 24.01판)."""
+        r = calculate(calc_input_from_gold(self.gold["Q19"], self.generations), self.rules)
+        self.assertIn(("KB_4G_2401", 79), [(e.doc_id, e.page_pdf) for e in r.evidence])
+        self.assertNotIn("KB_4G_2602", [e.doc_id for e in r.evidence])
+
+
+class NotSupportedGuardTest(unittest.TestCase):
+    """아직 만들지 않은 범위는 금액을 내지 않고 CalcNotSupported로 멈춘다(Q3·Q15·Q17)."""
+
+    @classmethod
+    def setUpClass(cls):
+        GoldItemsTest.setUpClass.__func__(cls)
+        cls.q10 = calc_input_from_gold(cls.gold["Q10"], cls.generations)
+
+    def test_same_day_different_treatments(self):
+        ci = vary(self.q10, cost_krw=None, items=[VisitItem(treatment="eswt", body_parts=["shoulder"], billing_category="nonbenefit")])
+        with self.assertRaises(CalcNotSupported):
+            calculate(ci, self.rules)
+
+    def test_history_with_annual_visit_limit(self):
+        hist = [HistoryItem(date=date(2026, 4, 1), treatment="outpatient_general", paid_krw=10000)]
+        with self.assertRaises(CalcNotSupported):
+            calculate(self.q10.model_copy(update={"history": hist}), self.rules)
+
+
+class RuleTableTest(unittest.TestCase):
+    """규칙표 편집 실수를 잡는다: 규칙 종류↔단위, 시행 기간 순서, 같은 규칙 종류가 둘 맞는 경우(Q20)."""
+
+    # 규칙 종류(param) → 단위. 표에 새 param이 생기면 여기에도 적어야 테스트가 통과한다.
+    PARAM_UNIT = {
+        "deductible_fixed_krw": "krw", "deductible_ratio": "ratio", "cap_per_visit_krw": "krw", "cap_per_day_krw": "krw",
+        "annual_amount_krw": "krw", "annual_count": "count", "first_block_count": "count", "review_block_count": "count",
+        "annual_visit_limit": "count", "part_annual_count": "count", "weekly_count": "count", "daily_count": "count",
+        "excluded": "bool", "requires_severe": "bool", "same_session_one_part": "bool", "copay_rate": "ratio",
+    }
+
+    @classmethod
+    def setUpClass(cls):
+        GoldItemsTest.setUpClass.__func__(cls)
+
+    def test_param_unit_matches(self):
+        for r in self.rules:
+            with self.subTest(r.rule_id):
+                self.assertEqual(r.unit, self.PARAM_UNIT.get(r.param), f"{r.param}의 단위")
+
+    def test_visit_period_order(self):
+        for r in self.rules:
+            if r.visit_from and r.visit_to:
+                self.assertLessEqual(r.visit_from, r.visit_to, r.rule_id)
+
+    def test_two_rows_same_param_is_error(self):
+        """기간 칸만 다른 공제 줄이 있으면 줄 순서로 결과가 바뀌지 않게 오류로 멈춘다."""
+        fixed = next(r for r in self.rules if r.rule_id == "G4_3NB_MSK_DED_FIXED")
+        extra = RuleRow.model_validate({**fixed.model_dump(), "rule_id": "X_DED_FIXED", "value": 50000, "period": "policy_year"})
+        with self.assertRaises(ValueError):
+            calculate(calc_input_from_gold(self.gold["Q07"], self.generations), self.rules + [extra])
 
 
 if __name__ == "__main__":

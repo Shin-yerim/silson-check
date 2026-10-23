@@ -1,15 +1,18 @@
 """규칙·계산 (CONTRACT.md 3장 3단계). 금액은 이 모듈과 rules/rule_table.csv에서만 나온다.
 
 흐름에서의 자리: 판 고르기(VersionPick) → build_calc_input()이 CalcInput을 만듦 → **calculate()** → 검색·답변이 CalcResult를 답변 ①층에 옮김.
-calculate() 안의 순서:
-  1. 기준·안내 줄(금감원·복지부)로 주의 코드 붙이기. 진료일을 몰라 시행일 전후를 못 가르면 ASK_VISIT_DATE
-  2. 7/1 이후 도수치료면 영수증 칸으로 결과 확정(CONTRACT 4.8 표)
-  3. 담보 고르기 → 그 담보의 약관 줄 모으기(줄이 없으면 NCALC_OUT_OF_CALC_RANGE)
-  4. 비용이 비면 ASK_COST
-  5. 공제 → 통원 1회·1일 한도 → CalcResult
+calculate() 안의 순서(위에서 결과가 정해지면 바로 돌려준다):
+  1. 입력 조건: 판·세대 모름 → ASK_CERTIFICATE, 입원 → OOS_INPATIENT, 입원/통원 모름 → ASK_VISIT_TYPE
+  2. 같은 날 치료 종류가 다른 항목 → CalcNotSupported
+  3. 기준·안내 줄(금감원·복지부)로 주의 코드 붙이기. 진료일을 몰라 시행일 전후를 못 가르면 ASK_VISIT_DATE
+  4. 7/1 이후 도수치료면 영수증 칸으로 결과 확정(CONTRACT 4.8 표)
+  5. 담보 고르기(영수증 칸·중증·원인 모르면 ASK) → 가입 확인(ASK_COVERAGES / NC_NO_COVERAGE)
+  6. 그 담보의 약관 줄 모으기(공제 줄이 없으면 NCALC_OUT_OF_CALC_RANGE, 통원 가입금액 빈칸이면 ASK_SUM_INSURED)
+  7. 비용이 비면 ASK_COST
+  8. 공제 → 통원 1회·1일 한도 → 3대비급여 연간 금액 한도 → CalcResult
 
-숫자(공제액·비율·한도·시행일)는 코드에 쓰지 않고 규칙표에서 읽는다. 아직 다루지 않는 경우는 조용히 틀리지 않도록 NotImplementedError를 낸다.
-아직 안 한 것: 이전 치료 이력 세기(연간 금액·횟수, 10회 단위), 같은 날 여러 항목 합치기, 5세대 비중증 제외 항목, 급여 통원.
+숫자(공제액·비율·한도·시행일)는 코드에 쓰지 않고 규칙표에서 읽는다. 아직 다루지 않는 범위는 조용히 틀리지 않도록 CalcNotSupported를 낸다.
+아직 안 한 것: 이전 치료 이력 세기(연간 횟수, 10회 단위, 연 100회), 같은 날 여러 항목 합치기, 5세대 비중증 제외 항목, 약관 면책(피로), 급여 통원.
 """
 
 import sys
@@ -21,6 +24,16 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from schemas import CalcInput, CalcResult, Evidence, RuleRow, ratio_amount  # noqa: E402
+
+
+class CalcNotSupported(NotImplementedError):
+    """아직 계산하지 않는 범위(이력 세기, 같은 날 여러 치료 등). 흐름은 이것을 잡아 '아직 계산하지 않는 경우' 안내로 바꾼다.
+    입력이 비어 있는 경우에는 쓰지 않는다(그때는 needs_input + ASK_*)."""
+
+
+class RuleTableError(ValueError):
+    """규칙표가 모호하거나 잘못됨(예: 같은 규칙 종류가 두 줄 맞음). 줄 순서로 결과가 바뀌지 않게 계산을 멈춘다."""
+
 
 # 3대비급여 담보와 거기에 드는 치료(약관 용어 정의). 이 치료는 일반 비급여 통원이 아니라 3대비급여로 계산한다.
 THREE_NONBENEFIT = {
@@ -50,25 +63,36 @@ DEDUCTIBLE_PARAMS = ("deductible_fixed_krw", "deductible_ratio")
 # 통원 한도 규칙 종류. 값이 SUM_INSURED면 증권 담보의 통원 가입금액(outpatient_cap_krw)을 쓴다.
 CAP_PARAMS = ("cap_per_day_krw", "cap_per_visit_krw")
 
-# 이전 치료 이력으로 세야 하는 한도(연간 금액·횟수, 10회 단위). 이력 세기를 만들기 전에는 이력이 없을 때만 계산한다.
+# 3대비급여의 이전 이력으로 세야 하는 한도(연간 횟수, 10회 단위). 이력 세기 전에는 이력이 '없음([])'일 때만 계산한다.
+# 연간 금액(annual_amount_krw)은 이력이 없으면 이번 금액에만 걸면 되므로 여기서 직접 적용한다.
 COUNTER_PARAMS = ("annual_amount_krw", "annual_count", "first_block_count", "review_block_count")
 
+# 연 100회(5세대 비중증은 100일) 통원 한도. 이력을 모르면(None) 계산하고, 이력이 들어오면 세기 전이라 멈춘다(10/23 결정 Q17).
+VISIT_LIMIT_PARAM = "annual_visit_limit"
 
-def _pick_coverage(ci: CalcInput) -> str:
-    """이번 진료가 어느 담보로 보상되는지 고른다. 규칙표 줄은 담보 코드로 찾기 때문에 이것이 첫 단계다."""
+
+def _pick_coverage(ci: CalcInput) -> tuple[str | None, list[str]]:
+    """이번 진료가 어느 담보로 보상되는지 고른다. 정할 수 없으면 (None, 되물을 코드)."""
     v = ci.visit
+    if v.billing_category is None:
+        return None, ["ASK_BILLING_CATEGORY"]
+    if ci.generation == 5 and v.severity is None:
+        # 산정특례(중증) 여부는 질환으로도 가늠할 수 있어 질환을 함께 묻는다(정답 Q26).
+        return None, ["ASK_SEVERITY"] + (["ASK_DISEASE"] if v.disease is None else [])
     if ci.generation in THREE_NONBENEFIT and v.billing_category == "nonbenefit":
         coverage, treatments = THREE_NONBENEFIT[ci.generation]
         # 5세대 3대비급여는 특약1(산정특례 중증)에만 있다(규칙표 G5_S3NB_REQUIRES_SEVERE). 비중증이면 특약2 제외 항목이다.
         if v.treatment in treatments and (ci.generation != 5 or v.severity == "severe"):
-            return coverage
+            return coverage, []
         if ci.generation == 5 and v.severity == "non_severe" and v.treatment in GEN5_NONSEVERE_SEPARATE:
-            return GEN5_NONSEVERE_SEPARATE[v.treatment]
+            return GEN5_NONSEVERE_SEPARATE[v.treatment], []
+    if v.billing_category == "nonbenefit" and v.cause is None:
+        return None, ["ASK_CAUSE"]
     # 4세대에는 중증 구분이 없다.
     key = (ci.generation, v.severity if ci.generation == 5 else None, v.cause)
     if v.billing_category != "nonbenefit" or key not in NONBENEFIT_COVERAGE:
-        raise NotImplementedError(f"아직 계산하지 않는 경우예요: 세대·중증·원인 {key}, 영수증 칸 {v.billing_category}")
-    return NONBENEFIT_COVERAGE[key]
+        raise CalcNotSupported(f"아직 계산하지 않는 경우예요: 세대·중증·원인 {key}, 영수증 칸 {v.billing_category}")
+    return NONBENEFIT_COVERAGE[key], []
 
 
 def _applies(r: RuleRow, treatment: str | None, visit_date) -> bool:
@@ -81,10 +105,16 @@ def _applies(r: RuleRow, treatment: str | None, visit_date) -> bool:
 
 
 def _rows_for(rules: list[RuleRow], ci: CalcInput, coverage: str) -> dict[str, RuleRow]:
-    """규칙표에서 이 판·담보·치료·진료일에 맞는 약관 줄만 골라 param(규칙 종류)별로 모은다. 예: {'deductible_fixed_krw': 줄, ...}"""
+    """규칙표에서 이 판·담보·치료·진료일에 맞는 약관 줄만 골라 param(규칙 종류)별로 모은다. 예: {'deductible_fixed_krw': 줄, ...}
+    같은 규칙 종류가 두 줄 맞으면 어느 줄을 쓸지 정할 수 없으므로 RuleTableError."""
     v = ci.visit
-    return {r.param: r for r in rules
-            if ci.doc_id in r.doc_ids and r.coverage == coverage and _applies(r, v.treatment, v.visit_date)}
+    out: dict[str, RuleRow] = {}
+    for r in rules:
+        if ci.doc_id in r.doc_ids and r.coverage == coverage and _applies(r, v.treatment, v.visit_date):
+            if r.param in out:
+                raise RuleTableError(f"규칙표에서 {r.param}이 두 줄 맞아요: {out[r.param].rule_id}, {r.rule_id}")
+            out[r.param] = r
+    return out
 
 
 def _standard_rows(rules: list[RuleRow], ci: CalcInput) -> list[RuleRow]:
@@ -93,14 +123,37 @@ def _standard_rows(rules: list[RuleRow], ci: CalcInput) -> list[RuleRow]:
     return [r for r in rules if r.layer != "policy" and _applies(r, v.treatment, v.visit_date)]
 
 
-def _cap_krw(row: RuleRow, ci: CalcInput, coverage: str) -> int:
-    """한도 줄의 금액. SUM_INSURED면 증권에서 그 담보의 통원 가입금액을 찾는다."""
-    if row.value != "SUM_INSURED":
-        return row.value
-    item = next((c for c in ci.coverages or [] if c.code == coverage), None)
-    if item is None or item.outpatient_cap_krw is None:
-        raise NotImplementedError(f"증권에 {coverage} 통원 가입금액이 없을 때의 처리 전이에요")
-    return item.outpatient_cap_krw
+def _coverage_item(ci: CalcInput, coverage: str):
+    return next((c for c in ci.coverages or [] if c.code == coverage), None)
+
+
+def _evidence(used: list[RuleRow], doc_id: str | None) -> list[Evidence]:
+    """쓴 규칙 줄의 근거.
+    - 여러 판을 묶은 약관 줄은 고른 판의 문서로 적는다. 묶은 줄은 모든 판에서 쪽이 같다는 전제다(10/23 결정 Q19).
+    - (문서, 쪽, 인용문)이 같으면 한 번만 적고, 같은 쪽에 인용 있는 근거가 있으면 인용 없는 것은 뺀다(Q5)."""
+    out = []
+    for r in used:
+        e = r.evidence
+        if r.layer == "policy" and doc_id in r.doc_ids and e.doc_id in r.doc_ids and e.doc_id != doc_id:
+            e = e.model_copy(update={"doc_id": doc_id})
+        out.append(e)
+    quoted = {(e.doc_id, e.page_pdf) for e in out if e.quote}
+    seen, kept = set(), []
+    for e in out:
+        key = (e.doc_id, e.page_pdf, e.quote)
+        if key in seen or (e.quote is None and (e.doc_id, e.page_pdf) in quoted):
+            continue
+        seen.add(key)
+        kept.append(e)
+    return kept
+
+
+def _result(ci: CalcInput, used: list[RuleRow], **fields) -> CalcResult:
+    """CalcResult를 만드는 한 곳. 쓴 규칙 줄에서 근거와 rule_ids를 채우고, 되묻기·주의 코드의 중복을 지운다."""
+    for k in ("ask_back", "warnings"):
+        if k in fields:
+            fields[k] = list(dict.fromkeys(fields[k]))
+    return CalcResult(evidence=_evidence(used, ci.doc_id), rule_ids=[r.rule_id for r in used], **fields)
 
 
 def _managed_dosu(ci: CalcInput, standards: list[RuleRow], warnings: list[str]) -> CalcResult | None:
@@ -111,71 +164,99 @@ def _managed_dosu(ci: CalcInput, standards: list[RuleRow], warnings: list[str]) 
     v = ci.visit
     if v.billing_category == "nonbenefit":
         if ci.generation == 5 and v.severity != "severe":
-            raise NotImplementedError("5세대 비중증 비급여 도수치료(특약2 제외) 처리 전이에요")
-        return CalcResult(amount_status="not_covered", reason="NC_PERSONAL_NONBENEFIT",
-                          warnings=warnings + ["DOSU_PERSONAL_NONBENEFIT"],
-                          evidence=_evidence(standards), rule_ids=[r.rule_id for r in standards])
+            raise CalcNotSupported("5세대 비중증 비급여 도수치료(특약2 제외) 처리 전이에요")
+        return _result(ci, standards, amount_status="not_covered", reason="NC_PERSONAL_NONBENEFIT",
+                       warnings=warnings + ["DOSU_PERSONAL_NONBENEFIT"])
     if v.billing_category == "benefit":
         # 팀 자료에 관리급여의 실손 처리 공식 문장이 없어 금액을 내지 않는다(팀 README 주의 3, CONTRACT 10장 4번).
-        return CalcResult(amount_status="not_calculated", reason="NCALC_MANAGED_UNCONFIRMED",
-                          warnings=warnings + ["MANAGED_UNCONFIRMED", "DOSU_MANAGED_LIMIT"],
-                          evidence=_evidence(standards), rule_ids=[r.rule_id for r in standards])
+        return _result(ci, standards, amount_status="not_calculated", reason="NCALC_MANAGED_UNCONFIRMED",
+                       warnings=warnings + ["MANAGED_UNCONFIRMED", "DOSU_MANAGED_LIMIT"])
     # 영수증 칸을 모르면 급여·비급여 어느 쪽인지 짐작하지 않고 되묻는다.
-    return CalcResult(amount_status="needs_input", ask_back=["ASK_BILLING_CATEGORY"], warnings=warnings,
-                      evidence=_evidence(standards), rule_ids=[r.rule_id for r in standards])
-
-
-def _evidence(used: list[RuleRow]) -> list[Evidence]:
-    """쓴 규칙 줄의 근거 쪽. 같은 문서·쪽은 한 번만 적는다."""
-    return list({(r.evidence.doc_id, r.evidence.page_pdf): r.evidence for r in used}.values())
+    return _result(ci, standards, amount_status="needs_input", ask_back=["ASK_BILLING_CATEGORY"], warnings=warnings)
 
 
 def calculate(calc_input: CalcInput, rules: list[RuleRow]) -> CalcResult:
-    """CalcInput 한 건의 예상 보험금을 계산한다. rules는 load_rule_table()로 읽은 규칙표 전체."""
-    # 기준·안내는 금액을 바꾸지 않고 주의 코드(답변 ②층)만 붙인다.
-    standards = _standard_rows(rules, calc_input)
+    """CalcInput 한 건의 예상 보험금을 계산한다. rules는 load_rule_table()로 읽은 규칙표 전체.
+
+    돌려주는 것: 언제나 CalcResult. 예외는 둘뿐이다.
+    - CalcNotSupported: 아직 계산하지 않는 범위. 흐름이 잡아 안내 문장으로 바꾼다.
+    - RuleTableError: 규칙표가 모호함. 규칙표를 고쳐야 한다.
+    """
+    ci, v = calc_input, calc_input.visit
+
+    # 1. 입력 조건. 판·세대를 모르면 어느 약관 줄도 고를 수 없다.
+    if ci.doc_id is None or ci.generation is None:
+        return CalcResult(amount_status="needs_input", ask_back=["ASK_CERTIFICATE"])
+    if v.visit_type == "inpatient":
+        return CalcResult(amount_status="out_of_scope", reason="OOS_INPATIENT")
+    if v.visit_type is None:
+        return CalcResult(amount_status="needs_input", ask_back=["ASK_VISIT_TYPE"])
+
+    # 2. 같은 날 다른 치료가 섞이면 항목별 판정·합치기가 필요하다(아직 안 함). 아래 판정은 모두 첫 항목의 치료로 한다.
+    items = v.all_items()
+    if len({it.treatment for it in items}) > 1:
+        raise CalcNotSupported("같은 날 치료 종류가 다른 항목을 판정·합치는 계산 전이에요(visit.items)")
+
+    # 3. 기준·안내는 금액을 바꾸지 않고 주의 코드(답변 ②층)만 붙인다.
+    standards = _standard_rows(rules, ci)
     # 시행일이 있는 기준(7/1 관리급여·금감원 체외충격파)이 걸리는 치료인데 진료일을 모르면, 전후를 짐작하지 않고 되묻는다.
-    if calc_input.visit.visit_date is None and any(r.visit_from or r.visit_to for r in standards):
+    if v.visit_date is None and any(r.visit_from or r.visit_to for r in standards):
         return CalcResult(amount_status="needs_input", ask_back=["ASK_VISIT_DATE"])
     std_warnings = list(dict.fromkeys(STANDARD_WARNINGS[r.counter_group] for r in standards
                                       if r.counter_group in STANDARD_WARNINGS))
-    items = calc_input.visit.all_items()
-    parts = {p for it in items if it.treatment == calc_input.visit.treatment for p in it.body_parts or []}
+    parts = {p for it in items for p in it.body_parts or []}
     if len(parts) > 1 and any(r.param == "same_session_one_part" and r.value for r in standards):
         std_warnings.append("FSS_ESWT_SAME_SESSION")
     # 금감원 체외충격파 기준은 부위별 횟수와 적응증(질환)으로 판단하므로, 모르면 금액과 함께 되묻는다(정답 Q06·Q19).
     std_asks = []
     if "FSS_ESWT_APPLIES" in std_warnings:
-        std_asks += ["ASK_BODY_PART"] if calc_input.visit.body_parts is None else []
-        std_asks += ["ASK_DISEASE"] if calc_input.visit.disease is None else []
+        std_asks += ["ASK_BODY_PART"] if v.body_parts is None else []
+        std_asks += ["ASK_DISEASE"] if v.disease is None else []
 
-    managed = _managed_dosu(calc_input, standards, std_warnings)
+    # 4. 7/1 이후 도수치료.
+    managed = _managed_dosu(ci, standards, std_warnings)
     if managed is not None:
         return managed
 
-    coverage = _pick_coverage(calc_input)
-    rows = _rows_for(rules, calc_input, coverage)
+    # 5. 담보 고르기와 가입 확인.
+    coverage, asks = _pick_coverage(ci)
+    if asks:
+        return _result(ci, standards, amount_status="needs_input", ask_back=asks + std_asks, warnings=std_warnings)
+    if ci.coverages is None:
+        return _result(ci, standards, amount_status="needs_input", coverage=coverage,
+                       ask_back=["ASK_COVERAGES"] + std_asks, warnings=std_warnings)
+    item = _coverage_item(ci, coverage)
+    if item is None:
+        return _result(ci, standards, amount_status="not_covered", reason="NC_NO_COVERAGE", coverage=coverage,
+                       warnings=std_warnings)
+
+    # 6. 그 담보의 약관 줄.
+    rows = _rows_for(rules, ci, coverage)
     if "excluded" in rows:
-        raise NotImplementedError(f"{coverage}의 제외 항목(not_covered) 처리 전이에요")
-    # 공제 줄이 규칙표에 없으면 금액을 짐작하지 않는다(예: 4세대 3대비급여 주사료). 보장 여부 안내는 답변이 맡는다.
+        raise CalcNotSupported(f"{coverage}의 제외 항목(not_covered) 처리 전이에요")
+    # 공제 줄이 규칙표에 없으면 금액을 짐작하지 않는다(예: 5세대 비중증 MRI). 보장 여부 안내는 답변이 맡는다.
     if not all(p in rows for p in DEDUCTIBLE_PARAMS):
-        return CalcResult(amount_status="not_calculated", reason="NCALC_OUT_OF_CALC_RANGE", coverage=coverage,
-                          warnings=std_warnings, ask_back=std_asks,
-                          evidence=_evidence(standards), rule_ids=[r.rule_id for r in standards])
+        return _result(ci, standards, amount_status="not_calculated", reason="NCALC_OUT_OF_CALC_RANGE", coverage=coverage,
+                       warnings=std_warnings, ask_back=std_asks)
+    cap_row = next((rows[p] for p in CAP_PARAMS if p in rows), None)
+    if cap_row and cap_row.value == "SUM_INSURED" and item.outpatient_cap_krw is None:
+        return _result(ci, standards, amount_status="needs_input", coverage=coverage,
+                       ask_back=["ASK_SUM_INSURED"] + std_asks, warnings=std_warnings)
 
-    # 계산에 필요한 칸이 비면 짐작하지 않고 되묻는다(AGENTS 6번). 주의 코드는 그대로 함께 돌려준다.
+    # 7. 계산에 필요한 칸이 비면 짐작하지 않고 되묻는다(AGENTS 6번). 주의 코드는 그대로 함께 돌려준다.
     if any(it.cost_krw is None for it in items):
-        return CalcResult(amount_status="needs_input", coverage=coverage, ask_back=["ASK_COST"] + std_asks, warnings=std_warnings,
-                          evidence=_evidence(standards), rule_ids=[r.rule_id for r in standards])
+        return _result(ci, standards, amount_status="needs_input", coverage=coverage,
+                       ask_back=["ASK_COST"] + std_asks, warnings=std_warnings)
     if len(items) > 1:
-        raise NotImplementedError("같은 날 여러 항목을 합치는 계산 전이에요(visit.items)")
+        raise CalcNotSupported("같은 날 여러 항목을 합치는 계산 전이에요(visit.items)")
+    if ci.history != [] and any(p in rows for p in COUNTER_PARAMS):
+        raise CalcNotSupported("3대비급여의 이전 치료 이력을 세는 계산 전이에요(history가 None이거나 비어 있지 않음)")
+    if ci.history and VISIT_LIMIT_PARAM in rows:
+        raise CalcNotSupported("연 100회(100일) 통원 한도를 이전 이력으로 세는 계산 전이에요")
 
-    if calc_input.history != [] and any(p in rows for p in COUNTER_PARAMS):
-        raise NotImplementedError("이전 치료 이력을 세는 계산 전이에요(history가 None이거나 비어 있지 않음)")
+    # 8. 공제: 'N만원과 보장대상의료비의 M% 중 큰 금액'. 원 미만 버림은 ratio_amount가 맡는다(2장 11번).
     fixed, ratio = (rows[p] for p in DEDUCTIBLE_PARAMS)
-
-    # 공제: 'N만원과 보장대상의료비의 M% 중 큰 금액'. 원 미만 버림은 ratio_amount가 맡는다(2장 11번).
-    cost = calc_input.visit.cost_krw
+    cost = v.cost_krw
     ratio_part = ratio_amount(cost, ratio.value)
     deductible = max(fixed.value, ratio_part)
     amount = max(cost - deductible, 0)
@@ -184,24 +265,22 @@ def calculate(calc_input: CalcInput, rules: list[RuleRow]) -> CalcResult:
     warnings = list(std_warnings)
 
     # 한도: 통원 1일당(5세대 비중증) 또는 1회당. 3대비급여에는 이 줄이 없다.
-    cap_row = next((rows[p] for p in CAP_PARAMS if p in rows), None)
     if cap_row:
-        cap = _cap_krw(cap_row, calc_input, coverage)
+        cap = item.outpatient_cap_krw if cap_row.value == "SUM_INSURED" else cap_row.value
         used.append(cap_row)
         if amount > cap:
             formula = f"min({formula}, {cap:,})"
             amount = cap
             warnings.append("POLICY_VISIT_CAP")
 
-    # 쓴 규칙 줄의 근거 쪽을 함께 돌려준다. 같은 쪽은 한 번만 적는다.
-    return CalcResult(
-        amount_status="computed",
-        amount_krw=amount,
-        formula=formula,
-        warnings=warnings,
-        ask_back=std_asks,
-        deductible_krw=deductible,
-        coverage=coverage,
-        evidence=_evidence(used),
-        rule_ids=[r.rule_id for r in used],
-    )
+    # 3대비급여 연간 금액 한도. 여기까지 왔다면 이력이 없으므로(첫 청구) 이번 금액에만 건다(10/23 결정 Q18).
+    annual = rows.get("annual_amount_krw")
+    if annual:
+        used.append(annual)
+        if amount > annual.value:
+            formula = f"min({formula}, {annual.value:,})"
+            amount = annual.value
+            warnings.append("POLICY_ANNUAL_AMOUNT")
+
+    return _result(ci, used, amount_status="computed", amount_krw=amount, formula=formula, warnings=warnings,
+                   ask_back=std_asks, deductible_krw=deductible, coverage=coverage)

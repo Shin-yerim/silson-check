@@ -66,7 +66,7 @@ class GoldItemsTest(unittest.TestCase):
 
     # 아직 고칠 수 없어 기대와 다르게 나오는 문항. 고치면 여기서 지운다.
     KNOWN_MISMATCH = {
-        "Q17": "피로 면책: 질환명으로 면책을 판단할 정보가 입력에 없음(팀 결정 대기)",
+        "Q17": "피로 면책: 계산은 v0.4 simple_fatigue로 판단하지만, 정답 입력에 질병 코드가 없고 글(disease_text)만 있음(평가 담당에 제안)",
         "Q24": "관리급여 도수 16회째 주의(DOSU_MANAGED_LIMIT): 이력 세기 전",
     }
 
@@ -168,6 +168,38 @@ class Gen5NonsevereExclusionTest(unittest.TestCase):
         q13 = calc_input_from_gold(self.gold["Q13"], self.generations)
         r = calculate(q13.model_copy(update={"coverages": None}), self.rules)
         self.assertEqual((r.amount_status, r.reason), ("not_covered", "NC_GEN5_NONSEVERE_EXCLUDED"))
+
+
+class FatigueExclusionTest(unittest.TestCase):
+    """약관 '보상하지 않는 사항' 1호 가목 단순한 피로·권태(v0.4 simple_fatigue). 4세대 p.83, 5세대 p.91·103."""
+
+    @classmethod
+    def setUpClass(cls):
+        GoldItemsTest.setUpClass.__func__(cls)
+        cls.q17 = calc_input_from_gold(cls.gold["Q17"], cls.generations)  # 4세대, 6/20 피로 풀려고 비급여 도수
+
+    def test_gen4_fatigue_with_cost_not_covered(self):
+        """비용을 넣어도 금액을 내지 않는다(전에는 50,000원이 나왔다)."""
+        r = calculate(vary(self.q17, disease="simple_fatigue", cost_krw=80000), self.rules)
+        self.assertEqual((r.amount_status, r.reason), ("not_covered", "NC_POLICY_EXCLUSION"))
+        self.assertIn(("KB_4G_2602", 83), [(e.doc_id, e.page_pdf) for e in r.evidence])
+
+    def test_fatigue_without_cost_does_not_ask_cost(self):
+        r = calculate(vary(self.q17, disease="simple_fatigue"), self.rules)
+        self.assertEqual((r.amount_status, r.reason), ("not_covered", "NC_POLICY_EXCLUSION"))
+
+    def test_gen5_nonsevere_fatigue_outpatient(self):
+        """5세대 비중증 일반 외래도 특약2 (4)공통으로 면책(p.103)."""
+        q01 = calc_input_from_gold(self.gold["Q01"], self.generations)
+        r = calculate(vary(q01, disease="simple_fatigue"), self.rules)
+        self.assertEqual((r.amount_status, r.reason), ("not_covered", "NC_POLICY_EXCLUSION"))
+        self.assertIn(("KB_5G_2607", 103), [(e.doc_id, e.page_pdf) for e in r.evidence])
+
+    def test_after_0701_dosu_fatigue_policy_reason_first(self):
+        """7/1 이후 비급여 도수 + 피로: 약관 사유가 먼저, 정부 안내는 주의로(4.8)."""
+        r = calculate(vary(self.q17, disease="simple_fatigue", visit_date=date(2026, 8, 20)), self.rules)
+        self.assertEqual((r.amount_status, r.reason), ("not_covered", "NC_POLICY_EXCLUSION"))
+        self.assertIn("DOSU_PERSONAL_NONBENEFIT", r.warnings)
 
 
 def vary(ci: CalcInput, **visit_changes) -> CalcInput:
@@ -324,7 +356,7 @@ class RuleTableTest(unittest.TestCase):
         "deductible_fixed_krw": "krw", "deductible_ratio": "ratio", "cap_per_visit_krw": "krw", "cap_per_day_krw": "krw",
         "annual_amount_krw": "krw", "annual_count": "count", "first_block_count": "count", "review_block_count": "count",
         "annual_visit_limit": "count", "part_annual_count": "count", "weekly_count": "count", "daily_count": "count",
-        "excluded": "bool", "requires_severe": "bool", "same_session_one_part": "bool", "copay_rate": "ratio",
+        "excluded": "bool", "excluded_simple_fatigue": "bool", "requires_severe": "bool", "same_session_one_part": "bool", "copay_rate": "ratio",
     }
 
     @classmethod

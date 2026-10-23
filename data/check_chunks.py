@@ -1,6 +1,6 @@
 """chunks.jsonl 점검 (완료 기준: 검색 대상 쪽이 빠짐없이 조각이 되고, 무작위 10쪽이 원문과 같음).
 
-    python data/check_chunks.py                       약속 모양·쪽 빠짐·id 규칙을 본다
+    python data/check_chunks.py                       약속 모양·쪽 빠짐·id 규칙·문서 목록과의 일치·시행일 필터를 본다
     python data/check_chunks.py --compare 10          무작위 10쪽을 원문(pdftotext)과 조각으로 나란히 써 둔다
 
 --compare는 data/processed/compare_pages.md를 만든다. 사람이 열어 원문과 같은지 눈으로 대조한다.
@@ -11,6 +11,7 @@ import random
 import re
 import subprocess
 import sys
+from datetime import date
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -18,7 +19,8 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "data"))
 
 from chunk_policy import OUT_PATH, load_policy_docs  # noqa: E402
-from schemas import Chunk, read_jsonl  # noqa: E402
+from chunk_text import load_documents  # noqa: E402
+from schemas import Chunk, chunk_passes, read_jsonl  # noqa: E402
 
 ID_RE = re.compile(r"^(?P<doc>[A-Z0-9_]+)-p(?P<page>\d{3})-(?P<seq>\d{2})$")
 
@@ -45,6 +47,29 @@ def check(chunks: list[Chunk]) -> list[str]:
             problems.append(f"{doc_id}: 조각이 없는 검색 대상 쪽 {missing}")
         if outside:
             problems.append(f"{doc_id}: 검색 범위 밖 쪽의 조각 {outside}")
+    problems += check_documents(chunks)
+    return problems
+
+
+def check_documents(chunks: list[Chunk]) -> list[str]:
+    """문서 목록(documents.json)의 모든 문서에 조각이 있고, 층·적용 기간이 문서 목록과 같은지."""
+    problems = []
+    docs = {d.doc_id: d for d in load_documents()}
+    for doc_id in docs:
+        if not any(c.doc_id == doc_id for c in chunks):
+            problems.append(f"{doc_id}: 조각이 하나도 없어요")
+    for c in chunks:
+        d = docs.get(c.doc_id)
+        if d is None:
+            problems.append(f"{c.chunk_id}: 문서 목록에 없는 문서예요")
+        elif c.layer != d.layer or (c.effective_from, c.effective_to) != (d.effective_from, d.effective_to):
+            problems.append(f"{c.chunk_id}: 층·적용 기간이 문서 목록과 달라요")
+    # 시행일 필터: 7/1 시행 기준은 6/30 진료에는 빠지고 7/1 진료에는 들어와야 해요(CONTRACT.md 6장 예시)
+    layers = ["policy", "fss_standard", "fss_case", "guideline", "notice"]
+    for visit, want in ((date(2026, 6, 30), False), (date(2026, 7, 1), True)):
+        got = any(chunk_passes(c, "KB_4G_2602", visit, layers) for c in chunks if c.doc_id == "FSS_ESWT_2607")
+        if got != want:
+            problems.append(f"진료일 {visit}에 금감원 체외충격파 기준이 {'빠져야' if not want else '들어와야'} 해요")
     return problems
 
 
@@ -73,7 +98,8 @@ if __name__ == "__main__":
     ap.add_argument("--seed", type=int, default=42)
     args = ap.parse_args()
     chunks = read_jsonl(args.path, Chunk)
-    print(f"read_jsonl: 조각 {len(chunks)}개를 약속 모양대로 읽었어요")
+    n_policy = sum(c.layer == "policy" for c in chunks)
+    print(f"read_jsonl: 조각 {len(chunks)}개(약관 {n_policy} + 외부기준·분쟁사례 {len(chunks) - n_policy})를 약속 모양대로 읽었어요")
     problems = check(chunks)
     for p in problems:
         print("문제:", p)

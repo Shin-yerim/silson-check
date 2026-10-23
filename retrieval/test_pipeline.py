@@ -377,6 +377,57 @@ class FormulaTextTest(unittest.TestCase):
         self.assertEqual([c.chunk_id for c in got], ["KB_4G_2602-p079-02"])
 
 
+class PublicEvidenceTest(unittest.TestCase):
+    """PR #10 데이터(병합 전 사본)로 점검: Q07(6/15 도수)에 유효한 금감원 도수치료 기준이 약관 조각에 밀려 ②가 비었다."""
+
+    def setUp(self):
+        from retrieval.test_search import synthetic_external_chunks
+        self.ext = synthetic_external_chunks()
+        self.cm = {c.chunk_id: c for c in list(S.load_chunks()) + self.ext}
+
+    def rc(self, rank, cid):
+        c = self.cm[cid]
+        return RetrievedChunk(rank=rank, chunk_id=cid, doc_id=c.doc_id, layer=c.layer, page_pdf=c.page_pdf,
+                              page_pdf_end=c.page_pdf_end)
+
+    def test_public_quota_keeps_relevant_standard(self):
+        policy = [self.rc(i, cid) for i, cid in enumerate(
+            ["KB_4G_2602-p079-02", "KB_4G_2602-p079-01", "KB_4G_2602-p080-01", "KB_4G_2602-p075-03",
+             "KB_4G_2602-p080-02", "KB_4G_2602-p080-03"], 1)]
+        public = [self.rc(1, "FSS_ESWT_2607-p001-01"), self.rc(2, "FSS_CASE_157-p001-01")]  # 사례는 관련 용어 없음
+        terms = ["체외충격파", "3대비급여"]  # 약관 후보 6개가 모두 관련 있어 5칸을 넘칠 때
+        got = P.select_evidence(policy, self.cm, None, terms, 5, public_candidates=public)
+        ids = [r.chunk_id for r in got]
+        self.assertEqual(len(ids), 5)
+        self.assertIn("FSS_ESWT_2607-p001-01", ids)          # 관련 있는 공개 기준은 칸을 받는다
+        self.assertNotIn("FSS_CASE_157-p001-01", ids)        # 관련 없는 것은 칸이 남아도 넣지 않는다
+        self.assertEqual(sum(r.layer == "policy" for r in got), 4)
+        self.assertEqual([r.rank for r in got], [1, 2, 3, 4, 5])
+        # 공개 기준 후보가 없으면 약관이 k칸을 다 쓴다
+        self.assertEqual(len(P.select_evidence(policy, self.cm, None, terms, 5, public_candidates=[])), 5)
+
+    def test_public_needs_treatment_term(self):
+        """담보 용어만 겹치는 다른 치료의 분쟁사례는 공개 기준 근거로 뽑지 않는다."""
+        case = self.ext[3].model_copy(update={"text": self.ext[3].text + " 3대비급여 특약"})  # 무릎 주사 사례
+        cm = dict(self.cm, **{case.chunk_id: case})
+        public = [self.rc(1, case.chunk_id)]
+        got = P.select_evidence([], cm, None, ["체외충격파치료", "3대비급여"], 5, public_candidates=public,
+                                public_terms=["체외충격파치료"])
+        self.assertEqual(got, [])
+
+    def test_txt_citation_label_uses_article(self):
+        r = self.rc(1, "FSS_ESWT_2607-p001-01")
+        label = P.cite_label(r, self.cm)
+        self.assertNotIn("쪽 없음", label)
+        self.assertTrue(label.endswith("· 3. ㈏ 치료횟수·방법"), label)
+
+    def test_codebook_summary_is_labelled(self):
+        ui = gold_items()["Q19"].input
+        versions = P.load_versions()
+        calc = calculate(P.build_calc_input(ui, P.select_version(ui.certificate, versions), versions), P.load_rules())
+        self.assertTrue(P.public_warning_text(calc).startswith(P.CODEBOOK_PREFIX))
+
+
 class GuardInFlowTest(unittest.TestCase):
 
     def setUp(self):

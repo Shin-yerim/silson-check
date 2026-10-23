@@ -118,6 +118,7 @@ class OpenAISmallEmbedding:
 
         load_dotenv(ROOT / ".env")
         self._client = OpenAI()
+        self._query_cache: dict[str, np.ndarray] = {}  # 한 답변에서 같은 질문으로 두 번 검색해도 한 번만 부른다
 
     def _embed(self, texts: list[str]) -> np.ndarray:
         out = []
@@ -130,7 +131,11 @@ class OpenAISmallEmbedding:
         return self._embed(texts)
 
     def embed_query(self, text: str) -> np.ndarray:
-        return self._embed([text])[0]
+        if text not in self._query_cache:
+            if len(self._query_cache) >= 256:
+                self._query_cache.clear()
+            self._query_cache[text] = self._embed([text])[0]
+        return self._query_cache[text]
 
 
 EMBEDDING_MODELS = {

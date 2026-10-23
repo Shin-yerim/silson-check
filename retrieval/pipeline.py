@@ -54,7 +54,7 @@ PROMPT_VERSION = "v4"
 SUPPORT_SCOPE = "실손Check는 KB손해보험 4세대(24.01·26.02판)·5세대(26.07판) 실손의 통원 치료만 안내해요."
 NO_PUBLIC_CAUTION = "찾아본 공개 기준(금감원 기준·정부 안내·분쟁 사례)에서 이번 진료에 해당하는 주의점은 확인하지 못했어요."
 NO_PUBLIC_DOCS = "금감원 기준·정부 안내·분쟁 사례 원문은 아직 검색 대상에 없어, 이번 답변에서 원문을 확인하지 못했어요."
-CODEBOOK_NOTE = "위 주의점은 규칙표에 정리된 기준 요약(코드표 문장)이에요."
+CODEBOOK_PREFIX = "규칙표 요약: "  # ②의 주의 코드 문장(코드표)과 검색한 원문 인용을 구분한다
 INSURER_REVIEW = "보험사의 의료자문과 내부 심사 결과는 이 서비스가 알 수 없어요. 실제 지급액은 심사에 따라 달라질 수 있어요."
 
 SYSTEM_PROMPT = """\
@@ -268,7 +268,8 @@ def amount_text(calc: CalcResult) -> str:
 
 
 def public_warning_text(calc: CalcResult) -> str:
-    return "\n".join(WARNING_INFO[w][1] for w in calc.warnings if WARNING_INFO[w][0] != "policy")
+    """②의 주의 코드 문장. 검색한 원문이 아니라 규칙표·코드표의 요약이라 앞에 그렇게 밝힌다."""
+    return "\n".join(CODEBOOK_PREFIX + WARNING_INFO[w][1] for w in calc.warnings if WARNING_INFO[w][0] != "policy")
 
 
 # ---------------------------------------------------------------------------
@@ -396,8 +397,12 @@ _MARKER_RE = re.compile(r"\[(\d+(?:\s*,\s*\d+)*)\]")
 
 
 def cite_label(r: RetrievedChunk, chunk_map: dict) -> str:
+    """본문 인용 표기. 약관은 '약관 인쇄 78쪽', 쪽이 없는 txt 문서는 '문서 이름 · 조항'."""
     chunk = chunk_map.get(r.chunk_id)
     name = "약관" if r.layer == "policy" else _doc_title(r.doc_id)
+    doc = load_documents().get(r.doc_id)
+    if doc is not None and doc.pages is None:
+        return f"{name} · {chunk.article}" if chunk and chunk.article else name
     return f"{name} {_page_text(r.doc_id, r.page_pdf, r.page_pdf_end, chunk.page_printed if chunk else None)}"
 
 
@@ -545,26 +550,48 @@ def build_search_query(question: str, extra: list[str]) -> str:
     return question if not extra else f"{question} {' '.join(extra)}"
 
 
+PUBLIC_QUOTA = 2  # 근거 k칸 중 공개 기준(약관이 아닌 층)에 남겨 두는 칸. 약관 조각이 칸을 다 채워 ②가 비지 않게
+
+
 def select_evidence(candidates: list[RetrievedChunk], chunk_map: dict, calc: CalcResult | None,
-                    relevance_terms: list[str], k: int) -> list[RetrievedChunk]:
-    """후보 중 관련 있는 조각만 최대 k개. 순서: 계산 근거 쪽과 겹침 → 계산 근거와 같은 약관 구역 → 그 밖, 같은 단계는 검색 순위."""
+                    relevance_terms: list[str], k: int, public_candidates: list[RetrievedChunk] | None = None,
+                    public_quota: int = PUBLIC_QUOTA, public_terms: list[str] | None = None) -> list[RetrievedChunk]:
+    """후보 중 관련 있는 조각만 최대 k개.
+
+    - 순서: 계산 근거 쪽과 겹침 → 계산 근거와 같은 약관 구역 → 그 밖, 같은 단계는 검색 순위
+    - 약관과 공개 기준(기준·안내·사례)을 나눠 고르고, 관련 있는 공개 기준은 최대 public_quota칸까지 남겨 둔다.
+      (Q07처럼 1/16 시행 금감원 도수치료 기준이 있는데 약관 조각에 밀려 ②가 비었다)
+    - public_candidates: 공개 기준 층만 따로 검색한 후보(없으면 candidates에서 약관이 아닌 것)
+    - public_terms: 공개 기준의 관련성 판단 용어(치료 용어). 기준·사례는 치료별 문서라 담보 용어('3대비급여')만 겹쳐서는
+      관련 있다고 보지 않는다(6/30 체외충격파에 무릎주사 사례가 뽑혔다). 없으면 relevance_terms
+    """
     evidence = list(calc.evidence) if calc else []
     ev_sections = {c.section for c in chunk_map.values() for e in evidence if c.section and pages_overlap(c, e)}
     terms = [_compact(t) for t in relevance_terms if t]
+    pub_terms = [_compact(t) for t in (public_terms if public_terms is not None else relevance_terms) if t]
 
-    ranked = []
-    for r in candidates:
-        chunk = chunk_map.get(r.chunk_id)
-        if chunk is None:
-            continue
-        on_evidence = any(pages_overlap(chunk, e) for e in evidence)
-        has_term = any(t in _compact(chunk.text) for t in terms)
-        if not (on_evidence or has_term):
-            continue  # 관련 없는 조각은 LLM에도 넘기지 않고 인용하지도 않는다
-        tier = 0 if on_evidence else (1 if (not ev_sections or chunk.section in ev_sections) else 2)
-        ranked.append((tier, r.rank, r))
-    ranked.sort(key=lambda x: (x[0], x[1]))
-    return [r.model_copy(update={"rank": i}) for i, (_, _, r) in enumerate(ranked[:k], 1)]
+    def ranked(rs):
+        out = []
+        for r in rs:
+            chunk = chunk_map.get(r.chunk_id)
+            if chunk is None:
+                continue
+            on_evidence = any(pages_overlap(chunk, e) for e in evidence)
+            has_term = any(t in _compact(chunk.text) for t in (terms if chunk.layer == "policy" else pub_terms))
+            if not (on_evidence or has_term):
+                continue  # 관련 없는 조각은 LLM에도 넘기지 않고 인용하지도 않는다
+            tier = 0 if on_evidence else (1 if (not ev_sections or chunk.section in ev_sections) else 2)
+            out.append((tier, r.rank, r))
+        out.sort(key=lambda x: (x[0], x[1]))
+        return [r for _, _, r in out]
+
+    policy = ranked([r for r in candidates if r.layer == "policy"])
+    public_pool = public_candidates if public_candidates is not None else [r for r in candidates if r.layer != "policy"]
+    public = ranked([r for r in public_pool if r.layer != "policy"])
+    n_public = min(len(public), max(public_quota, k - len(policy)))
+    n_policy = min(len(policy), k - n_public)
+    chosen = policy[:n_policy] + public[:n_public]
+    return [r.model_copy(update={"rank": i}) for i, r in enumerate(chosen, 1)]
 
 
 # ---------------------------------------------------------------------------
@@ -619,7 +646,7 @@ def assemble_layers(draft: AnswerDraft | None, calc: CalcResult, retrieved: list
     public = [t for t in [public_warning_text(calc)] + llm_text["public_caution"] if t]
     if not any(load_documents().get(d) and load_documents()[d].layer != "policy" for d in scope.doc_ids_searched):
         # 외부기준·안내·사례 원문이 검색 대상에 없으면 그 사실을 분명히 적는다(가상의 기준 내용을 만들지 않게)
-        public = public + ([CODEBOOK_NOTE] if public else []) + [NO_PUBLIC_DOCS]
+        public = public + [NO_PUBLIC_DOCS]
     unknown = llm_text["unknown"] + [INSURER_REVIEW, _scope_text(scope)]
 
     layers = [
@@ -679,9 +706,17 @@ def answer(user_input: UserInput, config: ExperimentConfig) -> Answer:
     chunk_map = {c.chunk_id: c for c in load_chunks()}
     query_extra, relevance = search_terms(user_input, calc, calc_input.generation)
     pool_config = config.model_copy(update={"top_k": max(config.top_k, EVIDENCE_POOL)})
-    candidates = search(build_search_query(user_input.question, query_extra), doc_id, visit_date, pool_config,
-                        embedding_model=EMBEDDING_MODEL)
-    retrieved = select_evidence(candidates, chunk_map, calc, relevance, config.top_k)
+    query = build_search_query(user_input.question, query_extra)
+    candidates = search(query, doc_id, visit_date, pool_config, embedding_model=EMBEDDING_MODEL)
+    public_layers = [layer for layer in config.index_layers if layer != "policy"]
+    public_candidates = None
+    if public_layers:  # 공개 기준 층만 따로 한 번 더(약관 조각에 밀려 후보에도 못 들어오지 않게)
+        public_config = pool_config.model_copy(update={"index_layers": public_layers})
+        public_candidates = search(query, doc_id, visit_date, public_config, embedding_model=EMBEDDING_MODEL)
+    treatment_only = [t for item in user_input.visit.all_items()
+                      for t in treatment_terms(item.treatment, calc_input.generation)]
+    retrieved = select_evidence(candidates, chunk_map, calc, relevance, config.top_k, public_candidates,
+                                public_terms=treatment_only)
     f_doc, f_date, layers = filter_args(doc_id, visit_date, config)
     scope = SearchScope(
         reference_date=f_date, doc_id=f_doc, layers=layers,

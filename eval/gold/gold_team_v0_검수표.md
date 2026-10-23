@@ -1,4 +1,4 @@
-# 팀 정답 30문항 v0 검수표 (schema v0.3, 2026-10-22 · 10-23 팀 결정 반영)
+# 팀 정답 30문항 v0 검수표 (schema v0.4, 2026-10-22 · 10-23 팀 결정 반영)
 
 `build_gold_team_v0.py`가 만든 `gold_team_v0.jsonl`의 요약이에요. 근거는 팀 드라이브 `rag_4팀_데이터`의 자료만 썼고(약관 3개·외부기준 5개·분쟁사례 4개·팀원 증권), 쪽은 팀 PDF의 PDF 쪽이에요(외부기준·분쟁사례는 txt라 1). 2026-10-23 검수: 30문항 모두 `status=reviewed`(검수 이윤지)예요(아래 '검수 결과').
 질문 문장에는 세대를 적지 않았어요(v7 9.1). Q19·Q26은 '몇 세대인지 모르겠다'는 사용자, Q20은 세대를 잘못 말하는 사용자예요. 5세대 문항의 증권은 팀원 증권(26.07, 계약일 2026-07-29)과 같은 내용이고, 4세대 문항의 계약일은 판매 기간 안이에요. 금액은 `ratio_amount`(원 미만 버림)로 계산했어요.
@@ -24,7 +24,7 @@
 | Q14 | 보장 여부 | 어깨 결림으로 8월에 비급여 도수치료 받았어요. 실손 되나요? | not_covered (NC_GEN5_NONSEVERE_EXCLUDED) | DOSU_PERSONAL_NONBENEFIT | KB_5G_2607 p.101; MOHW_MANUAL_QA_2607 p.1(참고) | - |
 | Q15 | 보장 여부 | 8월에 도수치료를 비급여로 10만원 냈는데 실손 3대비급여로 나오죠? | not_covered (NC_PERSONAL_NONBENEFIT) | DOSU_PERSONAL_NONBENEFIT | MOHW_MANUAL_QA_2607 p.1; MOHW_MANUAL_PR_2607 p.1(참고); KB_4G_2602 p.79(참고) | 결정(10/23): 정부 안내 근거로 0원 + 정부 안내라는 주의 |
 | Q16 | 보장 여부 | 무릎에 비급여 주사(연골 주사) 맞으면 실손으로 보장되나요? | needs_input | ASK_COST | KB_4G_2602 p.79; FSS_CASE_157 p.1(참고); FSS_CASE_072 p.1(참고) | - |
-| Q17 | 보장 여부 | 요즘 피곤해서 6월에 피로 풀려고 도수치료 받았어요. 이것도 실손 나와요? | not_covered (NC_POLICY_EXCLUSION) | - | KB_4G_2602 p.83 | 호 번호 확인 → (4)공통 1호 가목(10/23 검수) |
+| Q17 | 보장 여부 | 요즘 피곤해서 6월에 피로 풀려고 도수치료 받았어요. 이것도 실손 나와요? | not_covered (NC_POLICY_EXCLUSION) | - | KB_4G_2602 p.83 | 호 번호 확인 → (4)공통 1호 가목(10/23 검수). 약속 v0.4로 disease=simple_fatigue(화면에서 사용자가 확인한 값)를 넣음 |
 | Q18 | 버전 | 체외충격파를 받으면 실손으로 얼마 받나요? | out_of_scope (OOS_VERSION) | - | - | 결정(10/23): 25.10(없는 판) → 26.09(실제 판매 중인 판) |
 | Q19 | 버전 | 제 실손이 몇 세대인지 모르겠어요. 증권은 올렸어요. 9월에 체외충격파 10만원 처음 받았는데 얼마 나와요? | computed 70,000원 | ASK_BODY_PART, ASK_DISEASE / FSS_ESWT_APPLIES | KB_4G_2401 p.79 | - |
 | Q20 | 버전 | 저 4세대 실손인데요, 발목 아킬레스건염으로 체외충격파 받으면 얼마 나와요? | not_covered (NC_GEN5_NONSEVERE_EXCLUDED) | - | KB_5G_2607 p.102 | 결정(10/23): 안내 문구 확정(note) |

@@ -316,11 +316,11 @@ add(GoldItem(item_id="Q16", question_type="coverage", tags=["team", "injection"]
 
 add(GoldItem(item_id="Q17", question_type="coverage", tags=["team", "manual_therapy", "before_0701", "exclusion"],
     input=ui("요즘 피곤해서 6월에 피로 풀려고 도수치료 받았어요. 이것도 실손 나와요?", cert4(),
-             VisitInfo(visit_date=date(2026, 6, 20), visit_type="outpatient", treatment="manual_therapy", cause="disease", disease_text="피로", billing_category="nonbenefit"),
+             VisitInfo(visit_date=date(2026, 6, 20), visit_type="outpatient", treatment="manual_therapy", cause="disease", disease="simple_fatigue", disease_text="피로", billing_category="nonbenefit"),
              history=[]),
     expected=Expected(doc_id=G4N, amount_status="not_covered", reason="NC_POLICY_EXCLUSION",
                       key_points=["약관 '보상하지 않는 사항': 단순한 피로 또는 권태", "질병 치료 목적이 아니면 3대비급여 대상이 아님"]),
-    gold_evidence=[ev(G4N, 83, "82", "비급여 특약 제4조 (4)공통 1호 가목 '단순한 피로 또는 권태'")], source="초안", author=AUTHOR), "호 번호 확인 → (4)공통 1호 가목(10/23 검수)")
+    gold_evidence=[ev(G4N, 83, "82", "비급여 특약 제4조 (4)공통 1호 가목 '단순한 피로 또는 권태'")], source="초안", author=AUTHOR), "호 번호 확인 → (4)공통 1호 가목(10/23 검수). 약속 v0.4로 disease=simple_fatigue(화면에서 사용자가 확인한 값)를 넣음")
 
 # ===================== 버전 구분 3 =====================
 add(GoldItem(item_id="Q18", question_type="version", tags=["team", "eswt", "unsupported_version"],

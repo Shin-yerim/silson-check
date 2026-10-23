@@ -55,13 +55,20 @@ def certificate_form() -> Certificate | None:
     if up is not None:
         st.info("증권 자동 읽기는 아직 준비 중이에요. 증권에 적힌 상품명·가입일·담보를 아래에 입력해 주세요. 올린 파일은 저장하지 않아요.")
     names = [v.product_name for v in demo_answer.versions()]
-    choice = st.selectbox("상품명", names + ["직접 입력"], help="증권 상품명 끝의 (26.02) 같은 판 표시로 약관을 골라요.")
+    choice = st.selectbox("상품명", names + ["직접 입력"],
+                          help="증권 맨 위에 적힌 상품명이에요. 끝의 (26.02) 같은 판 표시로 약관을 골라요. 몇 세대인지는 몰라도 돼요.")
     product = st.text_input("상품명 직접 입력", "") if choice == "직접 입력" else choice
-    insurer = st.text_input("보험사", "KB손해보험")
-    contract = st.date_input("가입일(계약일)", value=None, min_value=date(2000, 1, 1), max_value=date(2030, 12, 31))
     v = next((v for v in demo_answer.versions() if v.product_name == product), None)
-    covs = st.multiselect("가입한 담보", list(COVERAGE_LABELS), default=v.coverages_offered if v else [], format_func=COVERAGE_LABELS.get)
-    cap = st.number_input("통원 1회(5세대 비중증은 1일)당 가입금액(원)", min_value=0, value=200000, step=10000)
+
+    # 아래 값은 원래 증권에서 자동으로 읽는다(data/certificate.py 준비 중). 사용자가 몰라도 되게 기본값을 채우고 접어 둔다.
+    with st.expander("증권 내용 직접 수정 (선택)"):
+        st.caption("몰라도 괜찮아요. 비워 두거나 기본값 그대로 두면 돼요. 증권 자동 읽기가 붙으면 여기가 자동으로 채워져요.")
+        insurer = st.text_input("보험사", "KB손해보험")
+        contract = st.date_input("가입일(계약일) · 모르면 비워 두세요", value=None,
+                                 min_value=date(2000, 1, 1), max_value=date(2030, 12, 31))
+        covs = st.multiselect("가입한 담보 · 기본값은 이 상품의 담보 전체", list(COVERAGE_LABELS),
+                              default=v.coverages_offered if v else [], format_func=COVERAGE_LABELS.get, key=f"covs_{product}")
+        cap = st.number_input("통원 1회(5세대 비중증은 1일)당 가입금액(원) · 기본 20만 원", min_value=0, value=200000, step=10000)
     if not product and contract is None:
         return None
     is_g5 = v is not None and v.generation == 5

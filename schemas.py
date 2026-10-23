@@ -27,7 +27,7 @@ from typing import Annotated, Iterable, Literal, TypeVar, get_args
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
-SCHEMA_VERSION = "0.3"
+SCHEMA_VERSION = "0.4"
 CONTRACT_PATH = Path(__file__).with_name("CONTRACT.md")
 
 
@@ -110,7 +110,7 @@ BODY_PART_LABELS = {
 DiseaseCode = Literal[
     "calcific_tendinitis", "rotator_cuff_tendinopathy", "lateral_epicondylitis", "medial_epicondylitis",
     "greater_trochanteric_pain", "patellar_tendinitis", "achilles_tendinitis", "plantar_fasciitis",
-    "spinal_myofascial_pain", "other",
+    "spinal_myofascial_pain", "simple_fatigue", "other",
 ]
 DISEASE_LABELS = {
     "calcific_tendinitis": "석회성 건염 (어깨)",
@@ -122,6 +122,7 @@ DISEASE_LABELS = {
     "achilles_tendinitis": "아킬레스건염 (발목)",
     "plantar_fasciitis": "족저근막염 (발)",
     "spinal_myofascial_pain": "경추·요추부 근막통증증후군 (척추)",
+    "simple_fatigue": "단순한 피로·권태로 업무·일상생활에 지장이 없음 (약관 보상하지 않는 사항, 체외충격파 적응증 아님)",
     "other": "그 밖의 질환 (이름은 disease_text에)",
 }
 # 금감원 체외충격파 분쟁조정기준 ㈎: 적응증 = 7개 부위의 9개 질환. 질환마다 부위가 하나로 정해진다.
@@ -296,7 +297,7 @@ ERROR_TAG_LABELS = {
 RuleParam = Literal[
     "deductible_fixed_krw", "deductible_ratio", "deductible_copay_rate", "cap_per_visit_krw", "cap_per_day_krw",
     "annual_amount_krw", "annual_count", "annual_visit_limit", "first_block_count", "review_block_count",
-    "weekly_count", "daily_count", "part_annual_count", "same_session_one_part", "excluded",
+    "weekly_count", "daily_count", "part_annual_count", "same_session_one_part", "excluded", "excluded_simple_fatigue",
     "requires_severe", "copay_rate",
 ]
 RULE_PARAM_LABELS = {
@@ -315,6 +316,7 @@ RULE_PARAM_LABELS = {
     "part_annual_count": "부위당 기간 횟수 한도 (금감원 체외충격파 6)",
     "same_session_one_part": "같은 회차 여러 부위는 1개 부위만 (true)",
     "excluded": "보상하지 않음 (true)",
+    "excluded_simple_fatigue": "질환이 단순한 피로·권태(simple_fatigue)면 보상하지 않음 (true)",
     "requires_severe": "산정특례 대상 질환일 때만 보상 (true)",
     "copay_rate": "건강보험 본인부담률 (관리급여 0.95)",
 }
@@ -1518,7 +1520,7 @@ CODE_LISTS = [  # (이름, Literal 타입, 라벨 dict, 라벨 칸 이름)
     ("AmountStatus 금액 상태", AmountStatus, AMOUNT_STATUS_LABELS),
     ("TreatmentCode 치료", TreatmentCode, TREATMENT_LABELS),
     ("BodyPart 부위", BodyPart, BODY_PART_LABELS),
-    ("DiseaseCode 질환(체외충격파 적응증)", DiseaseCode, DISEASE_LABELS),
+    ("DiseaseCode 질환(체외충격파 적응증·약관 면책)", DiseaseCode, DISEASE_LABELS),
     ("Cause 원인", Cause, CAUSE_LABELS),
     ("Severity 중증 여부", Severity, SEVERITY_LABELS),
     ("VisitType 입원·통원", VisitType, VISIT_TYPE_LABELS),

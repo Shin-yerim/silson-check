@@ -5,12 +5,14 @@
 - [데이터 형식 약속](CONTRACT.md): 정본은 [schemas.py](schemas.py)예요. `python schemas.py`로 자체 점검해요.
 - [워크플로·역할 분담](docs/silson-check-workflow.html): 내려받아 브라우저로 열어요.
 - [에이전트 공용 안내](AGENTS.md): Claude Code·Codex·Copilot 에이전트가 읽는 팀 규칙이에요.
+- 문서 목록·판 목록: 정본은 `data/processed/documents.json`·`policy_versions.json`이에요(`eval/gold/team_*_v0.json`은 정답지를 만들 때 함께 써지는 사본).
 - [팀 정답 30문항 검수표](eval/gold/gold_team_v0_검수표.md): 정답은 [gold_team_v0.jsonl](eval/gold/gold_team_v0.jsonl)이고 `python eval/gold/build_gold_team_v0.py`로 다시 만들어요. 팀 드라이브 자료만으로 만들었어요. 개인 작업용 정답은 `eval/gold/local/`에 두고 올리지 않아요.
 
 ## 변경 이력
 | 날짜 | 내용 | PR |
 |---|---|---|
 | 2026-10-23 | 규칙표 v0(`rules/rule_table.csv` 65줄: 5세대 31줄의 쪽을 26.07 원문과 대조, 3대비급여 주사료·MRI 공제 11줄 추가)과 계산 함수(`rules/calc.py`: 7/1 도수치료 분기, 입력 조건·담보 가입 확인, 되묻기, 통원·연간 한도, 미구현은 `CalcNotSupported`), 테스트 25개(`rules/test_calc.py`)를 올림 | [#7](https://github.com/JJW000719/LG-CNS-KG-Project-2/pull/7) |
+| 2026-10-23 | 문서 목록·판 목록 초안(eval/gold/team_*_v0.json)을 data/processed/documents.json·policy_versions.json으로 옮기고 정본으로 정함 | (main 직접 반영) |
 | 2026-10-23 | schemas.py 예시 정답(1481줄)과 CONTRACT.md doc_id 설명(139줄)에 남은 옛 문서 id FSS_ESWT_2606을 v0.3 id FSS_ESWT_2607로 고침(동작 변화 없음) | (main 직접 반영) |
 | 2026-10-23 | 팀 정답 Q10 질문을 '진찰·비급여 초음파 검사'로 바꾸고 reviewed로 표시(30문항 모두 검수 완료) | (main 직접 반영) |
 | 2026-10-23 | 팀 정답 30문항 검수: 근거 쪽을 팀 PDF·txt로 대조하고 금액 10문항 재계산. 29문항 reviewed(검수 이윤지), Q10은 질문 문구 결정 전이라 draft. Q17 조항 표시 정정, 검수표에 '검수 결과' 절 추가 | (main 직접 반영) |

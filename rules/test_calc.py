@@ -20,7 +20,7 @@ from schemas import CalcInput, GoldItem, HistoryItem, PolicyVersion, RuleRow, Vi
 from rules.calc import CalcNotSupported, RuleTableError, calculate  # noqa: E402
 
 GOLD = ROOT / "eval" / "gold" / "gold_team_v0.jsonl"
-VERSIONS = ROOT / "eval" / "gold" / "team_policy_versions_v0.json"
+VERSIONS = ROOT / "data" / "processed" / "policy_versions.json"  # 판 목록 정본(aeedc96)
 RULES = ROOT / "rules" / "rule_table.csv"
 
 # 계산이 맞춰야 할 정답 문항. 한 문항씩 늘린다.

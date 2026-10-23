@@ -1,0 +1,111 @@
+[
+  {
+    "doc_id": "KB_4G_2401",
+    "insurer": "KB손해보험",
+    "line": "실손의료비보장보험",
+    "product_name": "KB손보 실손의료비보장보험(무배당)(24.01)",
+    "version_label": "24.01",
+    "generation": 4,
+    "product_code": "24270",
+    "sale_from": "2024-01-01",
+    "sale_to": "2024-03-31",
+    "supported": true,
+    "search_pages": [
+      {
+        "start": 35,
+        "end": 44
+      },
+      {
+        "start": 51,
+        "end": 73
+      },
+      {
+        "start": 75,
+        "end": 86
+      }
+    ],
+    "coverages_offered": [
+      "injury_benefit",
+      "disease_benefit",
+      "injury_nonbenefit",
+      "disease_nonbenefit",
+      "three_nonbenefit"
+    ],
+    "note": "비교용"
+  },
+  {
+    "doc_id": "KB_4G_2602",
+    "insurer": "KB손해보험",
+    "line": "실손의료비보장보험",
+    "product_name": "KB손보 실손의료비보장보험(무배당)(26.02)",
+    "version_label": "26.02",
+    "generation": 4,
+    "product_code": "25091",
+    "sale_from": "2026-02-01",
+    "sale_to": "2026-04-30",
+    "supported": true,
+    "search_pages": [
+      {
+        "start": 35,
+        "end": 45
+      },
+      {
+        "start": 51,
+        "end": 73
+      },
+      {
+        "start": 75,
+        "end": 86
+      }
+    ],
+    "coverages_offered": [
+      "injury_benefit",
+      "disease_benefit",
+      "injury_nonbenefit",
+      "disease_nonbenefit",
+      "three_nonbenefit"
+    ],
+    "note": "비교용(5세대 직전)"
+  },
+  {
+    "doc_id": "KB_5G_2607",
+    "insurer": "KB손해보험",
+    "line": "실손의료비보장보험",
+    "product_name": "KB손보 실손의료비보장보험(무배당)(26.07)",
+    "version_label": "26.07",
+    "generation": 5,
+    "product_code": "25369",
+    "sale_from": "2026-07-01",
+    "sale_to": "2026-08-31",
+    "supported": true,
+    "search_pages": [
+      {
+        "start": 37,
+        "end": 47
+      },
+      {
+        "start": 54,
+        "end": 77
+      },
+      {
+        "start": 80,
+        "end": 92
+      },
+      {
+        "start": 93,
+        "end": 105
+      }
+    ],
+    "coverages_offered": [
+      "injury_benefit",
+      "disease_benefit",
+      "severe_injury_nonbenefit",
+      "severe_disease_nonbenefit",
+      "severe_three_nonbenefit",
+      "nonsevere_injury_nonbenefit",
+      "nonsevere_disease_nonbenefit",
+      "nonsevere_mri"
+    ],
+    "note": "메인(팀원 증권과 같은 약관)"
+  }
+]

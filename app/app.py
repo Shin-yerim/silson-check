@@ -26,7 +26,7 @@ from schemas import (  # noqa: E402
 from app import demo_answer  # noqa: E402
 from data.certificate import CertificateRead, read_certificate  # noqa: E402
 from data.versions import select_version  # noqa: E402
-from rules.calc import MANAGED_DOSU_GROUP  # noqa: E402
+from rules.calc import MANAGED_DOSU_GROUP, CalcNotSupported, RuleTableError  # noqa: E402
 
 try:  # 진짜 입구(검색·답변 담당). 아직 없으면 임시 흐름을 쓴다.
     from retrieval.pipeline import answer as real_answer  # type: ignore
@@ -282,7 +282,12 @@ def main() -> None:
 
     if submitted and ui is not None:
         try:
-            a = real_answer(ui, FINAL_CONFIG) if use_real else demo_answer.answer_demo(ui)
+            try:
+                a = real_answer(ui, FINAL_CONFIG) if use_real else demo_answer.answer_demo(ui)
+            except (CalcNotSupported, RuleTableError):
+                # answer()는 계산이 멈추면 그대로 올린다(retrieval/pipeline.py). 화면은 멈추지 않고
+                # 임시 흐름으로 '아직 계산하지 않는 경우' 안내를 보여 준다(검색·LLM 없이).
+                a = demo_answer.answer_demo(ui)
         except Exception as e:  # noqa: BLE001  화면이 멈추지 않게 오류를 보여 준다
             st.error(f"답변을 만들다 오류가 났어요: {type(e).__name__}: {e}")
             return

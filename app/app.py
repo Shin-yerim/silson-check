@@ -26,7 +26,7 @@ from schemas import (  # noqa: E402
 from app import demo_answer  # noqa: E402
 from data.certificate import CertificateRead, read_certificate  # noqa: E402
 from data.versions import select_version  # noqa: E402
-from rules.calc import MANAGED_DOSU_GROUP  # noqa: E402
+from rules.calc import MANAGED_DOSU_GROUP, CalcNotSupported, RuleTableError  # noqa: E402
 
 try:  # 진짜 입구(검색·답변 담당). 아직 없으면 임시 흐름을 쓴다.
     from retrieval.pipeline import answer as real_answer  # type: ignore
@@ -168,7 +168,18 @@ def billing_input(treat: str | None, vdate: date | None) -> str | None:
                         help="영수증에서 이 진료비가 '급여' 칸에 찍혔는지 '비급여' 칸에 찍혔는지예요.")
 
 
-def visit_form() -> tuple[str, VisitInfo, list[HistoryItem] | None]:
+def severity_input(generation: int | None) -> str | None:
+    """산정특례(중증) 여부. 4세대는 중증 구분이 없어 묻지 않는다. 5세대(또는 판을 아직 모름)는 '아니요'를 기본으로 채운다.
+    산정특례는 건강보험공단에 등록해야 받는 제도라, 안내받은 적이 없으면 대상이 아니다. 사용자가 보고 바꿀 수 있다."""
+    if generation == 4:
+        return None
+    sev = st.selectbox("산정특례 대상 질환 치료인가요?" + ("" if generation == 5 else " (5세대만)"), ["non_severe", "severe"],
+                       format_func=lambda k: {"severe": "예 (중증)", "non_severe": "아니요 (비중증)"}[k])
+    st.caption("암·희귀질환 등으로 산정특례 등록 안내를 받은 적이 없다면 '아니요'예요.")
+    return sev
+
+
+def visit_form(generation: int | None = None) -> tuple[str, VisitInfo, list[HistoryItem] | None]:
     st.subheader("2. 질문과 진료 정보")
     st.caption("이름·주민번호·전화번호는 적지 마세요.")
     q = st.text_area("질문", placeholder="예: 9월 10일에 체외충격파 1회 받고 12만 원 냈어요. 얼마 받을 수 있어요?")
@@ -182,8 +193,7 @@ def visit_form() -> tuple[str, VisitInfo, list[HistoryItem] | None]:
     with c2:
         disease = st.selectbox("질환", opt(DISEASE_LABELS), format_func=fmt(DISEASE_LABELS))
         disease_text = st.text_input("질환명(자유롭게)", "")
-        sev = st.selectbox("산정특례 대상 질환 치료인가요? (5세대만)", [None, "severe", "non_severe"],
-                           format_func=lambda k: {None: UNKNOWN, "severe": "예 (중증)", "non_severe": "아니요 (비중증)"}[k])
+        sev = severity_input(generation)
         fac = st.selectbox("의료기관", opt(FACILITY_LABELS), format_func=lambda k: UNKNOWN if k is None else FACILITY_LABELS[k].split(".")[0])
         cost_known = st.checkbox("진료비를 알아요", value=True)
         cost = st.number_input("본인이 낸 진료비(원)", min_value=0, value=0, step=1000, disabled=not cost_known)
@@ -259,7 +269,9 @@ def main() -> None:
         submitted = st.button("답변 받기", type="primary")
     else:
         cert = certificate_form()
-        q, visit, history = visit_form()
+        pick = select_version(cert, demo_answer.versions()) if cert else None
+        generation = next((v.generation for v in demo_answer.versions() if pick and pick.status == "ok" and v.doc_id == pick.doc_id), None)
+        q, visit, history = visit_form(generation)
         submitted = st.button("답변 받기", type="primary")
         ui = None
         if submitted:
@@ -270,7 +282,12 @@ def main() -> None:
 
     if submitted and ui is not None:
         try:
-            a = real_answer(ui, FINAL_CONFIG) if use_real else demo_answer.answer_demo(ui)
+            try:
+                a = real_answer(ui, FINAL_CONFIG) if use_real else demo_answer.answer_demo(ui)
+            except (CalcNotSupported, RuleTableError):
+                # answer()는 계산이 멈추면 그대로 올린다(retrieval/pipeline.py). 화면은 멈추지 않고
+                # 임시 흐름으로 '아직 계산하지 않는 경우' 안내를 보여 준다(검색·LLM 없이).
+                a = demo_answer.answer_demo(ui)
         except Exception as e:  # noqa: BLE001  화면이 멈추지 않게 오류를 보여 준다
             st.error(f"답변을 만들다 오류가 났어요: {type(e).__name__}: {e}")
             return

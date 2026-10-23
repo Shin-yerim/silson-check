@@ -492,6 +492,19 @@ class FormulaShapesTest(unittest.TestCase):
         bad = c.model_copy(update={"formula": "(100,000 - max(30,000, 30,000)) + (알 수 없음)"})
         self.assertIsNone(P.formula_text(bad))
 
+    def test_zero_floor(self):
+        """PR #17 리뷰 반영(13abe8c): 공제가 비용보다 크면 식이 'max(비용 - max(…), 0)'이다."""
+        single = computed(0, "max(20,000 - max(30,000, 6,000), 0)", ["G4_3NB_MSK_DED_RATIO"])
+        text = P.formula_text(single)
+        self.assertIn("본인이 낸 20,000원에서 공제금액 30,000원을 빼요.", text)
+        self.assertIn("보상할 금액은 0원이에요.", text)
+        multi = computed(70000, "(max(20,000 - max(30,000, 6,000), 0)) + (100,000 - max(30,000, 30,000))",
+                         ["G4_3NB_MSK_DED_RATIO"])
+        text = P.formula_text(multi)
+        self.assertIn("1번째 치료: 본인이 낸 20,000원에서 공제금액 30,000원", text)
+        self.assertIn("빼면 0원이에요.", text)
+        self.assertIn("합치면 70,000원이에요.", text)
+
     def test_cap_labels(self):
         per_visit = computed(200000, "min(500,000 - max(30,000, 150,000), 200,000)",
                              ["G4_NBD_OUT_DED_RATIO", "G4_NBD_OUT_CAP_VISIT"], ["POLICY_VISIT_CAP"])

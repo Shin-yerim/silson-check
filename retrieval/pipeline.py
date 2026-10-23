@@ -219,6 +219,7 @@ def _page_text(doc_id: str, page_pdf: int, page_pdf_end: int | None, page_printe
 
 _FORMULA_CORE_RE = re.compile(r"^(?P<cost>[\d,]+) - max\((?P<fixed>[\d,]+), (?P<ratio>[\d,]+)\)$")
 _FORMULA_MIN_RE = re.compile(r"^min\((?P<inner>.*), (?P<cap>[\d,]+)\)$")
+_FORMULA_FLOOR_RE = re.compile(r"^max\((.*), 0\)$")
 
 
 def _krw(s: str) -> int:
@@ -257,6 +258,8 @@ def formula_text(calc: CalcResult, rules=None, visit=None) -> str | None:
     while (m := _FORMULA_MIN_RE.match(f)):
         f, caps = m.group("inner"), [_krw(m.group("cap"))] + caps
     pieces = f[1:-1].split(") + (") if f.startswith("(") and f.endswith(")") else [f]
+    # 공제가 비용보다 크면 계산 쪽이 'max(비용 - max(…), 0)'으로 0원 하한을 드러낸다(PR #17 리뷰 반영 13abe8c)
+    pieces = [m.group(1) if (m := _FORMULA_FLOOR_RE.match(p)) else p for p in pieces]
     matches = [_FORMULA_CORE_RE.match(p) for p in pieces]
     if not all(matches):
         return None
@@ -279,6 +282,8 @@ def formula_text(calc: CalcResult, rules=None, visit=None) -> str | None:
                 and sum(costs) == cost else f"본인이 낸 {cost:,}원")
         lines = [f"{paid}에서 공제금액 {deductible:,}원을 {'한 번 ' if paid.startswith('같은 날') else ''}빼요. "
                  f"공제금액은 {fixed:,}원과 {ratio_txt(cost, ratio_part)} 중 큰 금액이에요."]
+        if deductible >= cost:
+            lines.append("공제금액이 낸 금액보다 커서 보상할 금액은 0원이에요.")
     else:
         lines = [f"같은 날 받은 치료 {len(parts)}건은 치료마다 따로 공제해요."]
         for i, (cost, fixed, ratio_part, deductible, part_after) in enumerate(parts, 1):

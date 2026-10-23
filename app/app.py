@@ -25,6 +25,7 @@ from schemas import (  # noqa: E402
 )
 from app import demo_answer  # noqa: E402
 from data.versions import select_version  # noqa: E402
+from rules.calc import MANAGED_DOSU_GROUP  # noqa: E402
 
 try:  # 진짜 입구(검색·답변 담당). 아직 없으면 임시 흐름을 쓴다.
     from retrieval.pipeline import answer as real_answer  # type: ignore
@@ -39,6 +40,37 @@ FINAL_CONFIG = ExperimentConfig(
 )
 UNKNOWN = "모름"
 LAYER_ICON = {"policy_amount": "①", "public_caution": "②", "unknown": "③"}
+
+
+# 치료만 보고 영수증 칸을 정할 수 있는 것. 실손Check가 다루는 근골격 치료 기준이다(체외충격파가 급여인 요로결석 쇄석술 등은 범위 밖).
+# 화면이 기본값으로 채우고 사용자가 확인·변경한다(AGENTS 4번: 사용자가 화면에서 확인한 값만 UserInput에). 계산 코드는 그대로다.
+ALWAYS_NONBENEFIT = {
+    "eswt": "근골격 체외충격파는 비급여예요",
+    "prolotherapy": "증식치료는 비급여예요",
+    "msk_physio_other": "FIMS·신장분사 같은 근골격계 이학요법은 비급여예요",
+    "injection": "이 항목은 비급여 주사료예요",
+}
+
+
+def managed_dosu_start() -> date | None:
+    """관리급여 도수치료 시행일. 날짜를 코드에 쓰지 않고 규칙표(복지부 줄의 visit_from)에서 읽는다."""
+    days = [r.visit_from for r in demo_answer.rules() if r.counter_group == MANAGED_DOSU_GROUP and r.visit_from]
+    return min(days) if days else None
+
+
+def billing_default(treat: str | None, vdate: date | None) -> tuple[str | None, str]:
+    """(치료로 정해지는 영수증 칸, 이유). 치료만으로 못 정하면 (None, 물어보는 이유)."""
+    if treat in ALWAYS_NONBENEFIT:
+        return "nonbenefit", ALWAYS_NONBENEFIT[treat]
+    if treat == "manual_therapy":
+        start = managed_dosu_start()
+        if start and vdate and vdate < start:
+            return "nonbenefit", f"{start:%Y.%m.%d.} 전 도수치료는 비급여예요"
+        return None, (f"{start:%Y.%m.%d.}부터 도수치료는 관리급여(급여) 또는 비급여로 갈리고, 결과가 크게 달라요"
+                      if start else "도수치료가 급여인지 비급여인지 영수증으로 확인해 주세요")
+    if treat == "mri":
+        return None, "MRI는 건강보험 기준에 맞으면 급여, 아니면 비급여예요"
+    return None, "이 진료는 급여·비급여가 섞일 수 있어요"
 
 
 def opt(labels: dict[str, str], unknown: bool = True) -> list[str | None]:
@@ -85,6 +117,23 @@ def certificate_form() -> Certificate | None:
                        coverages=items, source="form", masked=True)
 
 
+def billing_input(treat: str | None, vdate: date | None) -> str | None:
+    """영수증 칸. 치료로 정해지면 칸을 숨기고 그 값을 보여 준다(바꿀 수 있음). 못 정하면 그때만 묻는다."""
+    label = lambda k: {None: "모름 / 아직 병원 가기 전", "benefit": "급여", "nonbenefit": "비급여"}[k]  # noqa: E731
+    auto, why = billing_default(treat, vdate)
+    if auto is not None:
+        st.caption(f"영수증 칸: **{label(auto)}** · {why}")
+        if not st.checkbox("영수증에 다르게 찍혔어요", key=f"bill_override_{treat}"):
+            return auto
+    elif treat is None:
+        st.caption("영수증 칸: 받은 치료를 고르면 알아서 정하거나, 필요할 때만 물어요.")
+        return None
+    else:
+        st.caption(why)
+    return st.selectbox("영수증 칸", opt(BILLING_LABELS), format_func=label, key=f"bill_{treat}",
+                        help="영수증에서 이 진료비가 '급여' 칸에 찍혔는지 '비급여' 칸에 찍혔는지예요.")
+
+
 def visit_form() -> tuple[str, VisitInfo, list[HistoryItem] | None]:
     st.subheader("2. 질문과 진료 정보")
     st.caption("이름·주민번호·전화번호는 적지 마세요.")
@@ -104,7 +153,7 @@ def visit_form() -> tuple[str, VisitInfo, list[HistoryItem] | None]:
         fac = st.selectbox("의료기관", opt(FACILITY_LABELS), format_func=lambda k: UNKNOWN if k is None else FACILITY_LABELS[k].split(".")[0])
         cost_known = st.checkbox("진료비를 알아요", value=True)
         cost = st.number_input("본인이 낸 진료비(원)", min_value=0, value=0, step=1000, disabled=not cost_known)
-        bill = st.selectbox("영수증 칸", opt(BILLING_LABELS), format_func=lambda k: UNKNOWN if k is None else ("급여" if k == "benefit" else "비급여"))
+        bill = billing_input(treat, vdate)
 
     st.markdown("**이전에 같은 치료를 받은 적**")
     hist_mode = st.radio("이전 치료", ["없음", "모름", "있음"], horizontal=True, label_visibility="collapsed")

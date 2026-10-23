@@ -9,7 +9,7 @@
 import json
 import sys
 import unittest
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -24,7 +24,7 @@ VERSIONS = ROOT / "data" / "processed" / "policy_versions.json"  # 판 목록 �
 RULES = ROOT / "rules" / "rule_table.csv"
 
 # 계산이 맞춰야 할 정답 문항. 한 문항씩 늘린다.
-GOLD_ITEMS = ["Q01", "Q02", "Q03", "Q07", "Q10", "Q05", "Q11", "Q15", "Q12", "Q16", "Q19", "Q21", "Q23", "Q26", "Q04", "Q13", "Q14", "Q20"]
+GOLD_ITEMS = ["Q01", "Q02", "Q03", "Q07", "Q10", "Q05", "Q11", "Q15", "Q12", "Q16", "Q19", "Q21", "Q23", "Q26", "Q04", "Q13", "Q14", "Q20", "Q06", "Q08", "Q09", "Q22", "Q24", "Q27"]
 
 
 def calc_input_from_gold(item: GoldItem, generations: dict[str, int]) -> CalcInput:
@@ -67,7 +67,6 @@ class GoldItemsTest(unittest.TestCase):
     # 아직 고칠 수 없어 기대와 다르게 나오는 문항. 고치면 여기서 지운다.
     KNOWN_MISMATCH = {
         "Q17": "피로 면책: 계산은 v0.4 simple_fatigue로 판단하지만, 정답 입력에 질병 코드가 없고 글(disease_text)만 있음(평가 담당에 제안)",
-        "Q24": "관리급여 도수 16회째 주의(DOSU_MANAGED_LIMIT): 이력 세기 전",
     }
 
     def test_no_silent_wrong(self):
@@ -300,10 +299,77 @@ class NotSupportedGuardTest(unittest.TestCase):
         with self.assertRaises(CalcNotSupported):
             calculate(ci, self.rules)
 
-    def test_history_with_annual_visit_limit(self):
-        hist = [HistoryItem(date=date(2026, 4, 1), treatment="outpatient_general", paid_krw=10000)]
-        with self.assertRaises(CalcNotSupported):
-            calculate(self.q10.model_copy(update={"history": hist}), self.rules)
+
+
+def days_from(start: date, n: int, **fields) -> list[HistoryItem]:
+    """start부터 하루씩 n건의 이전 치료."""
+    return [HistoryItem(date=start + timedelta(days=k), **fields) for k in range(n)]
+
+
+class HistoryCountTest(unittest.TestCase):
+    """이전 치료 이력 세기(CONTRACT 4.8·10장 6·10·18·19번). 정답 Q06·Q08·Q09·Q22·Q24·Q27 밖의 경계."""
+
+    @classmethod
+    def setUpClass(cls):
+        GoldItemsTest.setUpClass.__func__(cls)
+        cls.q07 = calc_input_from_gold(cls.gold["Q07"], cls.generations)  # 4세대 26.02, 계약 3/10, 6/15 비급여 도수 8만
+        cls.q10 = calc_input_from_gold(cls.gold["Q10"], cls.generations)  # 4세대 질병비급여 통원, 9/3, 10만
+
+    def run_hist(self, ci, hist):
+        return calculate(ci.model_copy(update={"history": hist}), self.rules)
+
+    def test_annual_count_50_used_up(self):
+        """같은 보험연도(3/10~)에 3대비급여를 50회 보상받았으면 51회째는 보상 안 됨."""
+        r = self.run_hist(self.q07, days_from(date(2026, 3, 11), 50, treatment="manual_therapy", paid_krw=30000))
+        self.assertEqual((r.amount_status, r.reason), ("not_covered", "NC_ANNUAL_LIMIT_REACHED"))
+
+    def test_annual_amount_remaining_caps(self):
+        """350만 원 중 이미 349만 원을 받았으면 남은 1만 원까지만: min(50,000, 10,000)."""
+        hist = [HistoryItem(date=date(2026, 3, 20), treatment="eswt", paid_krw=1_163_334),
+                HistoryItem(date=date(2026, 4, 20), treatment="eswt", paid_krw=1_163_333),
+                HistoryItem(date=date(2026, 5, 20), treatment="eswt", paid_krw=1_163_333)]
+        r = self.run_hist(self.q07, hist)
+        self.assertEqual((r.amount_status, r.amount_krw), ("computed", 10000))
+        self.assertIn("POLICY_ANNUAL_AMOUNT", r.warnings)
+
+    def test_previous_policy_year_not_counted(self):
+        """보험연도가 바뀌면(계약해당일 3/10 전) 이전 이력은 세지 않는다: 2025년 50회 → 이번엔 1회째."""
+        r = self.run_hist(self.q07, days_from(date(2025, 3, 10), 50, treatment="manual_therapy", paid_krw=30000))
+        self.assertEqual((r.amount_status, r.amount_krw), ("computed", 50000))
+
+    def test_unpaid_history_not_counted(self):
+        """보상받지 못한 회차(paid_krw=0)는 '보상한 횟수'에 넣지 않는다: 10회 미지급 → 이번엔 1회째, 개선 확인 없음."""
+        r = self.run_hist(self.q07, days_from(date(2026, 3, 11), 10, treatment="manual_therapy", paid_krw=0))
+        self.assertEqual((r.amount_status, r.amount_krw), ("computed", 50000))
+        self.assertNotIn("ASK_IMPROVEMENT", r.ask_back)
+
+    def test_assumed_paid_count_recorded(self):
+        """보상 여부를 모르는 이력은 보상한 것으로 세고 assumed_paid_count에 적는다(정답 Q06)."""
+        r = calculate(calc_input_from_gold(self.gold["Q06"], self.generations), self.rules)
+        msk = [c for c in r.counters if c.counter_group == "G4_3NB_MSK"]
+        self.assertEqual([(c.used_count, c.assumed_paid_count, c.next_review_at) for c in msk], [(2, 2, 11)])
+
+    def test_general_outpatient_100_visits(self):
+        """일반 비급여 통원은 보험연도에 100회까지: 100회 보상 뒤 101회째는 보상 안 됨."""
+        r = self.run_hist(self.q10, days_from(date(2026, 3, 11), 100, treatment="outpatient_general", paid_krw=10000))
+        self.assertEqual((r.amount_status, r.reason), ("not_covered", "NC_ANNUAL_LIMIT_REACHED"))
+
+    def test_visit_date_unknown_first_claim(self):
+        """진료일을 몰라도 이력이 '없음'이면 셀 것이 없어 계산한다(증식치료는 시행일 있는 기준이 없음). fuzz로 찾은 오류."""
+        r = calculate(vary(self.q07, treatment="prolotherapy", visit_date=None), self.rules)
+        self.assertEqual((r.amount_status, r.amount_krw), ("computed", 50000))
+
+    def test_visit_date_unknown_with_history_asks(self):
+        """이력이 있으면 어느 보험연도인지 정해야 해서 진료일을 되묻는다."""
+        hist = [HistoryItem(date=date(2026, 4, 1), treatment="prolotherapy", paid_krw=50000)]
+        r = calculate(vary(self.q07, treatment="prolotherapy", visit_date=None).model_copy(update={"history": hist}), self.rules)
+        self.assertEqual(r.amount_status, "needs_input")
+        self.assertIn("ASK_VISIT_DATE", r.ask_back)
+
+    def test_general_outpatient_with_short_history(self):
+        """연 100회에 한참 못 미치면 그대로 계산(전에는 이력이 오면 멈췄다)."""
+        r = self.run_hist(self.q10, [HistoryItem(date=date(2026, 4, 1), treatment="outpatient_general", paid_krw=10000)])
+        self.assertEqual((r.amount_status, r.amount_krw), ("computed", 70000))
 
 
 class SameDayItemsTest(unittest.TestCase):

@@ -8,11 +8,12 @@ calculate() 안의 순서(위에서 결과가 정해지면 바로 돌려준다):
   4. 7/1 이후 도수치료면 영수증 칸으로 결과 확정(CONTRACT 4.8 표)
   5. 담보 고르기(영수증 칸·중증·원인 모르면 ASK) → 약관 면책(단순 피로)이면 NC_POLICY_EXCLUSION, 약관 제외 항목이면 NC_GEN5_NONSEVERE_EXCLUDED → 가입 확인(ASK_COVERAGES / NC_NO_COVERAGE)
   6. 그 담보의 약관 줄 모으기(공제 줄이 없으면 NCALC_OUT_OF_CALC_RANGE, 통원 가입금액 빈칸이면 ASK_SUM_INSURED)
-  7. 비용이 비면 ASK_COST
+  7. 이전 치료 이력 세기(rules/counters.py): 3대비급여 이력 모름 → ASK_HISTORY, 연간 한도 소진 → NC_ANNUAL_LIMIT_REACHED,
+     11회째부터 ASK_IMPROVEMENT, 금감원 연 12회·부위당 6회·주 1회 주의. 그다음 비용이 비면 ASK_COST
   8. 공제(일반 통원은 같은 날 비용을 합쳐 한 번, 3대비급여는 치료마다) → 통원 1회·1일 한도 → 3대비급여 연간 금액 한도 → CalcResult
 
 숫자(공제액·비율·한도·시행일)는 코드에 쓰지 않고 규칙표에서 읽는다. 아직 다루지 않는 범위는 조용히 틀리지 않도록 CalcNotSupported를 낸다.
-아직 안 한 것: 이전 치료 이력 세기(연간 횟수, 10회 단위, 연 100회), 같은 날 치료가 다른 항목, 단순 피로 밖의 약관 면책, 급여 통원.
+아직 안 한 것: 같은 날 치료가 다른 항목, 단순 피로 밖의 약관 면책, 급여 통원.
 """
 
 import sys
@@ -24,6 +25,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from schemas import CalcInput, CalcResult, Evidence, RuleRow, ratio_amount  # noqa: E402
+from rules.counters import count_fss_eswt, count_policy, managed_dosu_over_annual  # noqa: E402
 
 
 class CalcNotSupported(NotImplementedError):
@@ -72,13 +74,6 @@ DEDUCTIBLE_PARAMS = ("deductible_fixed_krw", "deductible_ratio")
 
 # 통원 한도 규칙 종류. 값이 SUM_INSURED면 증권 담보의 통원 가입금액(outpatient_cap_krw)을 쓴다.
 CAP_PARAMS = ("cap_per_day_krw", "cap_per_visit_krw")
-
-# 3대비급여의 이전 이력으로 세야 하는 한도(연간 횟수, 10회 단위). 이력 세기 전에는 이력이 '없음([])'일 때만 계산한다.
-# 연간 금액(annual_amount_krw)은 이력이 없으면 이번 금액에만 걸면 되므로 여기서 직접 적용한다.
-COUNTER_PARAMS = ("annual_amount_krw", "annual_count", "first_block_count", "review_block_count")
-
-# 연 100회(5세대 비중증은 100일) 통원 한도. 이력을 모르면(None) 계산하고, 이력이 들어오면 세기 전이라 멈춘다(10/23 리뷰 결정 17).
-VISIT_LIMIT_PARAM = "annual_visit_limit"
 
 
 def _pick_coverage(ci: CalcInput) -> tuple[str | None, list[str]]:
@@ -187,7 +182,10 @@ def _managed_dosu(ci: CalcInput, standards: list[RuleRow], warnings: list[str]) 
         # 팀 자료에 관리급여의 실손 처리 공식 문장이 없어 금액을 내지 않는다(팀 README 주의 3, CONTRACT 10장 4번).
         return _result(ci, standards, amount_status="not_calculated", reason="NCALC_MANAGED_UNCONFIRMED",
                        warnings=warnings + ["MANAGED_UNCONFIRMED", "DOSU_MANAGED_LIMIT"])
-    # 영수증 칸을 모르면 급여·비급여 어느 쪽인지 짐작하지 않고 되묻는다.
+    # 영수증 칸을 모르면 급여·비급여 어느 쪽인지 짐작하지 않고 되묻는다. 급여 이력이 복지부 연간 횟수 이상이면
+    # 급여라도 병원이 청구할 수 없는 회차라 주의를 함께 붙인다(4.8 표 '7/1 이후 · 모름', 정답 Q24).
+    if managed_dosu_over_annual(standards, ci, MANAGED_DOSU_GROUP):
+        warnings = warnings + ["DOSU_MANAGED_LIMIT"]
     return _result(ci, standards, amount_status="needs_input", ask_back=["ASK_BILLING_CATEGORY"], warnings=warnings)
 
 
@@ -270,21 +268,37 @@ def calculate(calc_input: CalcInput, rules: list[RuleRow]) -> CalcResult:
         return _result(ci, standards, amount_status="needs_input", coverage=coverage,
                        ask_back=["ASK_SUM_INSURED"] + std_asks, warnings=std_warnings)
 
-    # 7. 계산에 필요한 칸이 비면 짐작하지 않고 되묻는다(AGENTS 6번). 주의 코드는 그대로 함께 돌려준다.
-    if any(it.cost_krw is None for it in items):
+    # 7. 이전 치료 이력 세기(rules/counters.py). 연간 한도를 이미 다 썼으면 비용과 상관없이 보상 안 됨이 먼저다.
+    is_three = coverage in {c for c, _ in THREE_NONBENEFIT.values()}
+    three_treatments = THREE_NONBENEFIT[ci.generation][1] if ci.generation in THREE_NONBENEFIT else set()
+    policy = count_policy(rows, ci, len(items), is_three, three_treatments)
+    cost_ask = ["ASK_COST"] if any(it.cost_krw is None for it in items) else []
+    if policy.asks:
         return _result(ci, standards, amount_status="needs_input", coverage=coverage,
-                       ask_back=["ASK_COST"] + std_asks, warnings=std_warnings)
-    if ci.history != [] and any(p in rows for p in COUNTER_PARAMS):
-        raise CalcNotSupported("3대비급여의 이전 치료 이력을 세는 계산 전이에요(history가 None이거나 비어 있지 않음)")
-    if ci.history and VISIT_LIMIT_PARAM in rows:
-        raise CalcNotSupported("연 100회(100일) 통원 한도를 이전 이력으로 세는 계산 전이에요")
+                       ask_back=policy.asks + cost_ask + std_asks, warnings=std_warnings)
+    if policy.limit_row is not None:
+        return _result(ci, [policy.limit_row] + standards, amount_status="not_covered", reason="NC_ANNUAL_LIMIT_REACHED",
+                       coverage=coverage, warnings=std_warnings, counters=policy.counters)
+    if policy.crosses_limit:
+        raise CalcNotSupported("이번 진료의 여러 항목 중간에 연간 횟수 한도를 넘는 계산 전이에요")
+    fss_counters, fss_warnings, fss_rows = count_fss_eswt(standards, ci, "FSS_ESWT")
+    std_warnings = list(dict.fromkeys(std_warnings + fss_warnings))
+    counters = policy.counters + fss_counters
+    if policy.review_needed:
+        # 3대비급여 11회째부터는 금액은 계산하고 증상 개선 확인을 되묻는다(10장 18번, 정답 Q08·Q22).
+        std_asks = ["ASK_IMPROVEMENT"] + std_asks
+        std_warnings.append("POLICY_REVIEW_10")
+
+    # 계산에 필요한 칸이 비면 짐작하지 않고 되묻는다(AGENTS 6번). 주의 코드는 그대로 함께 돌려준다.
+    if cost_ask:
+        return _result(ci, standards, amount_status="needs_input", coverage=coverage,
+                       ask_back=cost_ask + std_asks, warnings=std_warnings, counters=counters)
 
     # 8. 공제: 'N만원과 보장대상의료비의 M% 중 큰 금액'. 원 미만 버림은 ratio_amount가 맡는다(2장 11번).
     # 공제 단위(리뷰 결정 11): 3대비급여는 같은 날이라도 치료행위마다 공제(4세대 p.80 ④ 1호, 5세대 p.86).
     # 일반 비급여 통원은 같은 날 외래·처방을 합쳐 한 번 공제('통원 1회당(외래 및 처방·조제비 합산)' 4세대 p.77–78,
     # 5세대 비중증은 '통원 1일당' p.96–97). 규칙표 기간 칸에는 '치료마다'가 없어 여기에 둔다(팀 제안 3: per_treatment).
     fixed, ratio = (rows[p] for p in DEDUCTIBLE_PARAMS)
-    is_three = coverage in {c for c, _ in THREE_NONBENEFIT.values()}
     groups = [[it] for it in items] if is_three else [items]
     amount = deductible = 0
     parts = []
@@ -297,7 +311,7 @@ def calculate(calc_input: CalcInput, rules: list[RuleRow]) -> CalcResult:
         cost_text = f"({' + '.join(f'{it.cost_krw:,}' for it in group)})" if len(group) > 1 else f"{cost:,}"
         parts.append(f"{cost_text} - max({fixed.value:,}, {ratio_part:,})")
     formula = " + ".join(f"({p})" for p in parts) if len(parts) > 1 else parts[0]
-    used = [fixed, ratio] + standards
+    used = [fixed, ratio] + policy.used_rows + standards
     warnings = list(std_warnings)
 
     # 한도: 통원 1일당(5세대 비중증) 또는 1회당. 3대비급여에는 이 줄이 없다.
@@ -309,14 +323,11 @@ def calculate(calc_input: CalcInput, rules: list[RuleRow]) -> CalcResult:
             amount = cap
             warnings.append("POLICY_VISIT_CAP")
 
-    # 3대비급여 연간 금액 한도. 여기까지 왔다면 이력이 없으므로(첫 청구) 이번 금액에만 건다(10/23 리뷰 결정 18).
-    annual = rows.get("annual_amount_krw")
-    if annual:
-        used.append(annual)
-        if amount > annual.value:
-            formula = f"min({formula}, {annual.value:,})"
-            amount = annual.value
-            warnings.append("POLICY_ANNUAL_AMOUNT")
+    # 3대비급여 연간 금액 한도: 이미 받은 금액을 알면 남은 금액까지, 모르면 한도 전체까지(리뷰 결정 18, 10장 6번).
+    if policy.amount_cap_krw is not None and amount > policy.amount_cap_krw:
+        formula = f"min({formula}, {policy.amount_cap_krw:,})"
+        amount = policy.amount_cap_krw
+        warnings.append("POLICY_ANNUAL_AMOUNT")
 
     return _result(ci, used, amount_status="computed", amount_krw=amount, formula=formula, warnings=warnings,
-                   ask_back=std_asks, deductible_krw=deductible, coverage=coverage)
+                   ask_back=std_asks, deductible_krw=deductible, coverage=coverage, counters=counters)

@@ -95,7 +95,8 @@ class PipelineTest(unittest.TestCase):
         policy = a.layers[0]
         self.assertIn("50,000원", policy.text)
         self.assertNotIn("999,999", policy.text)          # LLM이 만든 금액 문장은 빠짐
-        self.assertIn("3만원과 30% 중 큰 금액", policy.text)  # 검색 결과에 있는 금액 문장은 남음
+        self.assertNotIn("공제는 1회당", policy.text)       # LLM의 계산 설명 문장은 빠지고
+        self.assertIn("공제금액은 30,000원과 80,000원의 30%인 24,000원 중 큰 금액이에요.", policy.text)  # 코드가 설명
         self.assertTrue(any(c.doc_id == "KB_4G_2602" and c.page_pdf == 79 for c in policy.citations))
         self.assertTrue(all(c.layer == "policy" for c in policy.citations))
         self.assertEqual(a.doc_id, "KB_4G_2602")
@@ -300,6 +301,80 @@ class EvidenceSelectionTest(unittest.TestCase):
         layers, _ = P.assemble_layers(None, calc, [], self.cm, scope, set())
         self.assertIn(P.NO_POLICY_EVIDENCE_CALC, layers[0].text)
         self.assertTrue(all(c.chunk_id is None for c in layers[0].citations))  # 계산 근거 쪽만
+
+
+class FormulaTextTest(unittest.TestCase):
+    """실제 출력(v3)에서 Q19를 '30,000원의 30%'처럼 틀리게 풀어 썼다. 계산 설명은 formula로 코드가 만든다."""
+
+    def calc_of(self, gid):
+        ui = gold_items()[gid].input
+        versions = P.load_versions()
+        return calculate(P.build_calc_input(ui, P.select_version(ui.certificate, versions), versions), P.load_rules())
+
+    def test_formula_text_matches_formula(self):
+        self.assertEqual(P.formula_text(self.calc_of("Q19")),
+                         "본인이 낸 100,000원에서 공제금액 30,000원을 빼요. "
+                         "공제금액은 30,000원과 100,000원의 30%인 30,000원 중 큰 금액이에요.")
+        self.assertIn("50,000원과 80,000원의 50%인 40,000원", P.formula_text(self.calc_of("Q01")))  # 5세대 비중증 50%
+        q03 = P.formula_text(self.calc_of("Q03"))  # 한도가 걸린 식 min(…, 200,000)
+        self.assertIn("뺀 금액 300,000원이 한도 200,000원보다 많아 200,000원까지 보상해요.", q03)
+
+    def test_every_computed_gold_item_is_explained(self):
+        versions = P.load_versions()
+        for gid, g in gold_items().items():
+            pick = P.select_version(g.input.certificate, versions)
+            try:
+                c = calculate(P.build_calc_input(g.input, pick, versions), P.load_rules())
+            except CalcNotSupported:
+                continue
+            if c.amount_status == "computed":
+                self.assertIsNotNone(P.formula_text(c), gid)
+
+    def test_unknown_formula_shape_is_not_explained(self):
+        c = self.calc_of("Q07").model_copy(update={"formula": "알 수 없는 식"})
+        self.assertIsNone(P.formula_text(c))
+        wrong = self.calc_of("Q07").model_copy(update={"amount_krw": 1})  # 식과 금액이 다르면 설명하지 않음
+        self.assertIsNone(P.formula_text(wrong))
+
+    def test_llm_calc_explanation_dropped(self):
+        text, dropped = P.drop_calc_explanations(
+            "보장돼요. 100,000원에서 30,000원을 공제한 뒤 30%를 적용했어요. 3대비급여 표에 근거해요.")
+        self.assertEqual(text, "보장돼요. 3대비급여 표에 근거해요.")
+        self.assertEqual(len(dropped), 1)
+
+    def test_status_conflicts_dropped(self):
+        """화면 점검(E: 진료비 모름)에서 '보장됩니다'라고 단정하고, 입력한 진료일을 다시 달라고 했다."""
+        needs = self.calc_of("Q07").model_copy(update={"amount_status": "needs_input", "amount_krw": None,
+                                                        "formula": None, "ask_back": ["ASK_COST"]})
+        text, dropped = P.drop_status_conflicts(
+            "보장 여부는 확인할 수 없으나 도수치료는 비급여로 보장됩니다. 3대비급여 표가 근거예요. "
+            "치료 비용이나 진료일에 대한 정보가 필요합니다.", needs)
+        self.assertEqual(text, "3대비급여 표가 근거예요.")
+        self.assertEqual(len(dropped), 2)
+        text, dropped = P.drop_status_conflicts("현재는 진료일과 관련된 정보가 부족하여 안내드릴 수 없습니다.", needs)
+        self.assertEqual((text, len(dropped)), ("", 1))
+        text, dropped = P.drop_status_conflicts("금액 상태가 'needs_input'으로 되어 있어요. 표가 근거예요.", needs)
+        self.assertEqual(text, "표가 근거예요.")
+        text, _ = P.drop_calc_explanations("최종 보장금액은 80,000원 - 30,000원 = 50,000원이 됩니다. 제3조에 근거해요.")
+        self.assertEqual(text, "제3조에 근거해요.")
+        chunks = {c.chunk_id: c for c in S.load_chunks()}
+        r = [RetrievedChunk(rank=1, chunk_id="KB_4G_2602-p079-02", doc_id="KB_4G_2602", layer="policy", page_pdf=79),
+             RetrievedChunk(rank=2, chunk_id="KB_4G_2602-p079-01", doc_id="KB_4G_2602", layer="policy", page_pdf=79)]
+        text, _ = P.render_citation_markers("근거예요 (근거: [1], [2]).", r, chunks)
+        self.assertEqual(text, "근거예요 (근거: [약관 인쇄 78쪽]).")
+        computed = self.calc_of("Q07")  # 금액이 나왔으면 보장 문장은 남긴다
+        text, dropped = P.drop_status_conflicts("이번 도수치료는 보장됩니다.", computed)
+        self.assertEqual((text, dropped), ("이번 도수치료는 보장됩니다.", []))
+
+    def test_same_page_cited_once(self):
+        """같은 쪽을 계산 근거와 검색 조각이 둘 다 인용하면 '원문 보기'가 같은 원문을 두 번 보였다."""
+        from schemas import Citation
+        ev = Citation(doc_id="KB_4G_2602", page_pdf=79, page_printed="78", article="규칙표 근거", layer="policy")
+        ch = Citation(doc_id="KB_4G_2602", page_pdf=79, page_printed="78", article="제3조", layer="policy",
+                      chunk_id="KB_4G_2602-p079-02")
+        ch2 = ch.model_copy(update={"chunk_id": "KB_4G_2602-p079-01"})
+        got = P._dedupe([ev, ch, ch2])
+        self.assertEqual([c.chunk_id for c in got], ["KB_4G_2602-p079-02"])
 
 
 class GuardInFlowTest(unittest.TestCase):

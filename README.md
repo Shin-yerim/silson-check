@@ -21,6 +21,7 @@ python schemas.py      # "문제 없음"이 나오면 준비 끝
 ## 변경 이력
 | 날짜 | 내용 | PR |
 |---|---|---|
+| 2026-10-23 | 화면 통합 점검(Streamlit AppTest, 실제 OpenAI) 반영: 계산 설명을 CalcResult.formula로 코드가 만듦, 상태와 어긋난 보장 단정·직접 되묻기·내부 코드 노출 문장 빼기, 같은 쪽 인용 한 번만, 프롬프트 v4 | [#12](https://github.com/JJW000719/LG-CNS-KG-Project-2/pull/12) |
 | 2026-10-23 | 최종 답변 흐름 answer(user_input, config)(retrieval/pipeline.py: 판 고르기 → 계산 입력 → calculate() → 검색 → AnswerDraft 구조화 출력 → 3층 Answer, 금액·상태는 CalcResult 그대로)과 검색 마무리(chunk_passes·chroma_where 필터, Chroma 영구 색인 chroma_db/index/, OpenAI text-embedding-3-small, page_pdf_end, 별칭 사전 연결), 근거 고르기(코드표 용어·계산 근거 조항으로 검색어 보강, 관계없는 조각은 인용하지 않음), 프롬프트 v3, 테스트 30개 | [#11](https://github.com/JJW000719/LG-CNS-KG-Project-2/pull/11) |
 | 2026-10-23 | 검색 모듈(retrieval/search.py: BM25·Vector·RRF Hybrid, 판·시행일 필터, BM25 토큰·인덱스 캐시, 임베딩 선택 retrieval/embeddings.py)과 검색 없는 Baseline 0(retrieval/pipeline.py)을 더함 | [#6](https://github.com/JJW000719/LG-CNS-KG-Project-2/pull/6) |
 | 2026-10-23 | 화면 임시 흐름이 판 고르기를 data/versions.py의 select_version()으로 쓰게 바꿈(임시 판 고르기 삭제). 직접 입력한 상품명도 같은 규칙으로 담보 기본값을 채움 | (main 직접 반영) |

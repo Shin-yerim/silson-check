@@ -47,7 +47,9 @@ EMBEDDING_MODEL = SERVICE_EMBEDDING  # 검색 임베딩 (ExperimentConfig에 칸
 # v2 (2026-10-23 실제 gpt-4o-mini 5문항 점검 뒤): LLM이 쓴 쪽 번호가 실제 조각과 달라(5문항 중 4문항)
 # 쪽 대신 검색 결과 번호 [n]만 쓰게 하고 코드가 쪽으로 바꾼다. ②에 약관 내용을 넣거나 관계없는 조각을 인용한 것도 막는다.
 # v3 (같은 날 근거 고르기 뒤 점검): Q19에서 '공제 뒤 남은 금액의 30%'처럼 계산 방법을 틀리게 풀어 썼다(금액은 맞음).
-PROMPT_VERSION = "v3"
+# v4 (Streamlit 통합 점검): v3에서도 Q19에 '30,000원의 30%'처럼 계산을 틀리게 풀어 썼다.
+# 계산 설명은 코드(formula_text)가 만들고, LLM은 계산을 다시 설명하지 않는다.
+PROMPT_VERSION = "v4"
 
 SUPPORT_SCOPE = "실손Check는 KB손해보험 4세대(24.01·26.02판)·5세대(26.07판) 실손의 통원 치료만 안내해요."
 NO_PUBLIC_CAUTION = "찾아본 공개 기준(금감원 기준·정부 안내·분쟁 사례)에서 이번 진료에 해당하는 주의점은 확인하지 못했어요."
@@ -71,9 +73,10 @@ SYSTEM_PROMPT = """\
 
 꼭 지킬 것
 - 금액을 새로 계산하거나 바꾸지 않아요. 원 단위 금액은 [계산 결과]나 [검색 결과]에 적힌 숫자만 그대로 써요.
-- 계산 방법을 설명할 때는 [계산 결과]의 formula를 그대로 풀어 써요. 다른 계산 방식으로 바꿔 설명하지 않아요.
+- 금액과 계산 방법(공제금액, 한도 적용)은 화면이 [계산 결과]로 따로 보여 줘요. ①에서 계산을 다시 풀어 쓰지 말고,
+  보장되는 이유와 약관 근거만 써요.
 - amount_status와 amount_krw에는 [계산 결과]의 값을 그대로 옮겨요. 금액 상태가 computed가 아니면 금액을 말하지 않아요.
-- 보장 여부도 [계산 결과]와 다르게 말하지 않아요.
+- 보장 여부도 [계산 결과]와 다르게 말하지 않아요. 금액 상태가 computed가 아니면 보장된다고 단정하지 않아요.
 - 근거가 필요한 문장 끝에는 근거로 쓴 검색 결과 번호를 [2]처럼 적고, 같은 번호를 그 층의 source_ids에도 넣어요.
   쪽 번호는 직접 쓰지 않아요. 화면이 번호를 문서 이름과 쪽으로 바꿔 보여 줘요.
 - 질문과 관계없는 검색 결과는 근거로 쓰지 않아요. 맞는 근거가 없으면 번호를 붙이지 않아요.
@@ -81,7 +84,9 @@ SYSTEM_PROMPT = """\
 - 검색 결과에 없는 내용은 추측하지 않아요. 근거가 없으면 ③에 확인할 수 없다고 써요.
 - 검색 결과에 없는 문서나 다른 판의 약관을 인용하지 않아요. 날짜와 연도도 자료에 적힌 것만 써요.
 - 문장 수나 항목 수를 채우려고 내용을 지어내지 않아요. 할 말만 써요.
-- 더 필요한 정보는 화면이 [계산 결과]의 되묻기 목록으로 따로 물어봐요. 같은 질문을 길게 되풀이하지 않아요.
+- amount_status 값이나 ASK_… 같은 코드 이름은 사용자에게 쓰지 않아요.
+- 더 필요한 정보는 화면이 [계산 결과]의 되묻기 목록(ask_back)으로 따로 물어봐요. 정보를 직접 요청하지 말고,
+  [진료 정보]에 이미 있는 값을 모른다고 하지 않아요.
 """
 
 
@@ -173,9 +178,13 @@ def citation_from_retrieved(r: RetrievedChunk, chunk_map: dict) -> Citation:
 
 
 def _dedupe(citations: list[Citation]) -> list[Citation]:
+    """같은 문서·쪽 범위는 한 번만. 검색 조각 인용(chunk_id 있음)을 계산 근거 인용보다 먼저 남긴다.
+
+    화면의 '원문 보기'는 쪽으로 조각을 찾아서, 같은 쪽 인용이 둘이면 같은 원문이 두 번 보였다.
+    """
     seen, out = set(), []
-    for c in citations:
-        key = (c.doc_id, c.page_pdf, c.page_pdf_end, c.article)
+    for c in sorted(citations, key=lambda c: c.chunk_id is None):  # 안정 정렬: 같은 종류 안의 순서는 그대로
+        key = (c.doc_id, c.page_pdf, c.page_pdf_end or c.page_pdf)
         if key not in seen:
             seen.add(key)
             out.append(c)
@@ -195,12 +204,54 @@ def _page_text(doc_id: str, page_pdf: int, page_pdf_end: int | None, page_printe
 # 금액 문장 (코드가 CalcResult로 만든다)
 # ---------------------------------------------------------------------------
 
+_FORMULA_CORE_RE = re.compile(r"^(?P<cost>[\d,]+) - max\((?P<fixed>[\d,]+), (?P<ratio>[\d,]+)\)$")
+_FORMULA_MIN_RE = re.compile(r"^min\((?P<inner>.*), (?P<cap>[\d,]+)\)$")
+
+
+def _krw(s: str) -> int:
+    return int(s.replace(",", ""))
+
+
+def formula_text(calc: CalcResult, rules=None) -> str | None:
+    """CalcResult.formula를 사람이 읽는 문장으로 (결정적, LLM 없음). 계산은 다시 하지 않고 식에 적힌 숫자만 옮긴다.
+
+    식 모양(rules/calc.py): '비용 - max(정액, 비율 금액)', 한도가 걸리면 'min(…, 한도)'로 감싼다.
+    공제 비율은 계산에 쓴 규칙 줄(rule_ids의 deductible_ratio)에서 읽는다. 모양이 다르면 None.
+    """
+    if not calc.formula:
+        return None
+    f, caps = calc.formula.strip(), []
+    while (m := _FORMULA_MIN_RE.match(f)):
+        f, caps = m.group("inner"), [_krw(m.group("cap"))] + caps
+    m = _FORMULA_CORE_RE.match(f)
+    if not m:
+        return None
+    cost, fixed, ratio_part = (_krw(m.group(k)) for k in ("cost", "fixed", "ratio"))
+    rules = load_rules() if rules is None else rules
+    ratio = next((r.value for r in rules if r.rule_id in calc.rule_ids and r.param == "deductible_ratio"), None)
+    ratio_txt = f"{cost:,}원의 {round(float(ratio) * 100):g}%인 {ratio_part:,}원" if ratio is not None else f"{ratio_part:,}원"
+    deductible = max(fixed, ratio_part)
+    after = max(cost - deductible, 0)
+    lines = [f"본인이 낸 {cost:,}원에서 공제금액 {deductible:,}원을 빼요. "
+             f"공제금액은 {fixed:,}원과 {ratio_txt} 중 큰 금액이에요."]
+    for cap in caps:
+        if after > cap:
+            lines.append(f"뺀 금액 {after:,}원이 한도 {cap:,}원보다 많아 {cap:,}원까지 보상해요.")
+            after = cap
+    if after != calc.amount_krw:  # 식을 잘못 읽었으면 설명하지 않는다(금액은 계산 결과가 정답)
+        return None
+    return " ".join(lines)
+
+
 def amount_text(calc: CalcResult) -> str:
     lines = []
     if calc.amount_status == "computed":
         lines.append(f"약관상 예상 금액은 {calc.amount_krw:,}원이에요.")
         if calc.formula:
             lines.append(f"계산: {calc.formula}")
+            explained = formula_text(calc)
+            if explained:
+                lines.append(explained)
     elif calc.reason:
         lines.append(REASON_INFO[calc.reason][1])
     elif calc.amount_status == "needs_input":
@@ -295,6 +346,50 @@ def drop_unsupported_amounts(text: str, allowed: set[int], years: set[int] | Non
     return " ".join(kept).strip(), dropped
 
 
+_CALC_EXPLAIN_RE = re.compile(r"max\(|min\(|공제|차감|빼[면서고]|뺀|\d\s*%|계산식|계산되|산출"
+                              r"|\d[\d,]*\s*원?\s*[-−×*]\s*\d")  # '80,000원 - 30,000원 = 50,000원' 같은 산식
+
+
+# 금액 상태가 computed가 아닌데 보장을 단정하는 말 (E: 진료비 모름인데 '보장됩니다')
+_AFFIRM_COVERED_RE = re.compile(r"(보장|보상|지급)(됩니다|돼요|되며|받을 수 있|받으실 수 있|해 드려요)|받으실 수 있")
+# LLM이 직접 정보를 요청하는 말 (되묻기는 화면이 ask_back으로 한다. E: 입력한 진료일을 다시 달라고 함)
+#   무엇이 부족한지는 계산 결과의 되묻기 코드(코드표 템플릿)만 말한다. '진료일 정보가 부족'처럼 틀리게 짚었다(E)
+_ASKS_INFO_RE = re.compile(r"(정보|비용|진료비|진료일|날짜|금액|서류|부위|질환)[^.?!]{0,20}"
+                           r"(필요합니다|필요해요|필요할 수|부족|없어|알려\s*주|확인해\s*주)")
+
+
+# 사용자에게 보이면 안 되는 내부 코드 이름 (E: "금액 상태가 'needs_input'으로")
+_INTERNAL_CODE_RE = re.compile(r"\b(computed|needs_input|not_covered|not_calculated|withheld|out_of_scope)\b"
+                               r"|\b(ASK|NC|OOS|NCALC|WH|POLICY|FSS|DOSU|MANAGED)_[A-Z0-9_]+")
+
+
+def drop_status_conflicts(text: str, calc: CalcResult) -> tuple[str, list[str]]:
+    """계산 상태와 어긋나거나(computed가 아닌데 보장 단정), 정보를 직접 묻거나, 내부 코드가 보이는 LLM 문장을 뺀다."""
+    kept, dropped = [], []
+    for sentence in re.split(r"(?<=[.!?])\s+|\n+", text):
+        if not sentence.strip():
+            continue
+        if _INTERNAL_CODE_RE.search(sentence):
+            dropped.append(f"[내부 코드] {sentence}")
+        elif calc.amount_status != "computed" and _AFFIRM_COVERED_RE.search(sentence):
+            dropped.append(f"[상태와 어긋남] {sentence}")
+        elif _ASKS_INFO_RE.search(sentence):
+            dropped.append(f"[되묻기는 화면이] {sentence}")
+        else:
+            kept.append(sentence)
+    return " ".join(kept).strip(), dropped
+
+
+def drop_calc_explanations(text: str) -> tuple[str, list[str]]:
+    """①의 LLM 문장 중 계산을 다시 풀어 쓴 문장을 뺀다. 실제 출력에서 공제 순서·비율을 틀리게 설명했다(Q19)."""
+    kept, dropped = [], []
+    for sentence in re.split(r"(?<=[.!?])\s+|\n+", text):
+        if not sentence.strip():
+            continue
+        (dropped if _CALC_EXPLAIN_RE.search(sentence) else kept).append(sentence)
+    return " ".join(kept).strip(), [f"[계산 설명은 코드가] {s}" for s in dropped]
+
+
 # LLM이 직접 쓴 쪽 표기 "(… 79쪽)"는 지우고, 검색 결과 번호 [n]을 실제 조각의 문서·쪽으로 바꾼다
 _PAGE_PAREN_RE = re.compile(r"\s*\([^()]*\d+\s*(?:-|~)?\s*\d*\s*쪽[^()]*\)")
 _MARKER_RE = re.compile(r"\[(\d+(?:\s*,\s*\d+)*)\]")
@@ -322,7 +417,7 @@ def render_citation_markers(text: str, retrieved: list[RetrievedChunk], chunk_ma
         return f" [{', '.join(labels)}]" if labels else ""
 
     text = _MARKER_RE.sub(repl, text)
-    text = re.sub(r"(\[[^\[\]]+\])(?:\s*\1)+", r"\1", text)  # 같은 쪽 조각 두 개면 표기는 한 번만
+    text = re.sub(r"(\[[^\[\]]+\])(?:\s*,?\s*\1)+", r"\1", text)  # 같은 쪽 조각 두 개면 표기는 한 번만
     text = re.sub(r"[ \t]{2,}", " ", re.sub(r"[ \t]+([.,])", r"\1", text))
     return text.strip(), used
 
@@ -502,6 +597,11 @@ def assemble_layers(draft: AnswerDraft | None, calc: CalcResult, retrieved: list
             if text:
                 dropped.append(f"[②층 근거가 약관뿐] {text}")
             continue
+        if layer.layer == "policy_amount" and calc.formula:
+            text, recalculated = drop_calc_explanations(text)  # 계산 설명은 코드가 만든다(formula_text)
+            dropped += recalculated
+        text, conflicts = drop_status_conflicts(text, calc)
+        dropped += conflicts
         text, bad = drop_unsupported_amounts(text, allowed, years)
         dropped += bad
         if text:

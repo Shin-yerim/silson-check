@@ -416,6 +416,75 @@ class SameDayItemsTest(unittest.TestCase):
         self.assertIn("POLICY_ANNUAL_AMOUNT", r.warnings)
 
 
+class ReviewFixesTest(unittest.TestCase):
+    """10/23 두 검토(서브에이전트·Codex)에서 재현된 정확성 문제. 주의 코드는 '포함'이 아니라 정확히 비교한다."""
+
+    @classmethod
+    def setUpClass(cls):
+        GoldItemsTest.setUpClass.__func__(cls)
+        cls.q10 = calc_input_from_gold(cls.gold["Q10"], cls.generations)  # 4세대 질병비급여 통원 10만, 9/3
+        cls.q09 = calc_input_from_gold(cls.gold["Q09"], cls.generations)  # 4세대 체외충격파 어깨 10만, 계약 3/10
+
+    # 1. 같은 날 항목: 단순 피로 면책을 첫 항목만 보던 문제(순서만 바꿔도 140,000원 ↔ 보상 안 됨)
+    def test_same_day_fatigue_mixed_stops_in_either_order(self):
+        other = VisitItem(treatment="outpatient_general", cost_krw=100000, billing_category="nonbenefit")
+        tired = other.model_copy(update={"disease": "simple_fatigue"})
+        for name, ci in (("피로가 둘째", vary(self.q10, items=[tired])),
+                         ("피로가 첫째", vary(self.q10, disease="simple_fatigue", items=[other]))):
+            with self.subTest(name), self.assertRaises(CalcNotSupported):
+                calculate(ci, self.rules)
+
+    def test_same_day_all_fatigue_not_covered(self):
+        tired = VisitItem(treatment="outpatient_general", disease="simple_fatigue", cost_krw=100000, billing_category="nonbenefit")
+        r = calculate(vary(self.q10, disease="simple_fatigue", items=[tired]), self.rules)
+        self.assertEqual((r.amount_status, r.reason), ("not_covered", "NC_POLICY_EXCLUSION"))
+
+    # 2. 금감원 '연간'은 원문이 첫 1년(7/1 이후 첫 치료일부터)만 정한다. 끝난 기간의 횟수로 주의를 붙이지 않는다.
+    def fss_history(self):
+        return [HistoryItem(date=date(2026, 7, 6) + timedelta(weeks=k), treatment="eswt", body_parts=["shoulder"],
+                            billing_category="nonbenefit", paid_krw=70000) for k in range(12)]  # 7/6~9/21 매주 12회
+
+    def test_fss_after_first_year_no_count_warnings(self):
+        """2027-08-02 진료: 첫 1년(2026-07-06~2027-07-05)이 끝나 횟수 주의·현황 없음, 기준 적용 주의만."""
+        r = calculate(vary(self.q09, visit_date=date(2027, 8, 2)).model_copy(update={"history": self.fss_history()}), self.rules)
+        self.assertEqual((r.amount_status, r.amount_krw), ("computed", 70000))  # 약관 보험연도(2027-03-10~)엔 이력 0회
+        self.assertEqual(r.warnings, ["FSS_ESWT_APPLIES"])
+        self.assertNotIn("FSS_ESWT", [c.counter_group for c in r.counters])
+
+    def test_fss_within_first_year_exact_warnings(self):
+        """2026-09-28 진료(13회째): 연 12회·어깨 6회 초과, 약관 11회째 이후 개선 확인. 주 1회는 지킴(다른 주)."""
+        r = calculate(vary(self.q09, visit_date=date(2026, 9, 28)).model_copy(update={"history": self.fss_history()}), self.rules)
+        self.assertEqual((r.amount_status, r.amount_krw), ("computed", 70000))
+        self.assertEqual(set(r.warnings), {"FSS_ESWT_APPLIES", "FSS_ESWT_TOTAL_LIMIT", "FSS_ESWT_PART_LIMIT", "POLICY_REVIEW_10"})
+        self.assertEqual(r.ask_back, ["ASK_IMPROVEMENT"])
+
+    # 3. 일반 통원은 날짜로 센다: 보상 여부를 모르는 횟수도 같은 단위(날짜)로
+    def test_general_outpatient_assumed_paid_counted_by_day(self):
+        """4/1에 모름 2건(→ 1일), 4/2에 보상 1건 + 모름 1건(→ 보상한 날): 쓴 2일 중 모름 1일."""
+        hist = [HistoryItem(date=date(2026, 4, 1), treatment="outpatient_general"),
+                HistoryItem(date=date(2026, 4, 1), treatment="outpatient_general"),
+                HistoryItem(date=date(2026, 4, 2), treatment="outpatient_general", paid_krw=10000),
+                HistoryItem(date=date(2026, 4, 2), treatment="outpatient_general")]
+        r = calculate(self.q10.model_copy(update={"history": hist}), self.rules)
+        c = next(c for c in r.counters if c.counter_group == "G4_NBD_OUT")
+        self.assertEqual((c.used_count, c.assumed_paid_count), (2, 1))
+
+    # 4. 공제가 비용보다 크면 0원: 식에도 0원 하한이 보여야 한다(전에는 '10,000 - max(30,000, 3,000)' = -20,000처럼 보임)
+    def test_floor_shown_in_formula(self):
+        q07 = calc_input_from_gold(self.gold["Q07"], self.generations)
+        r = calculate(vary(q07, cost_krw=10000), self.rules)
+        self.assertEqual((r.amount_status, r.amount_krw), ("computed", 0))
+        self.assertEqual(r.formula, "max(10,000 - max(30,000, 3,000), 0)")
+
+    def test_floor_shown_per_treatment(self):
+        """3대비급여 치료마다: 어깨 10만 → 70,000, 발목 2만 → 0원(공제 3만이 더 큼)."""
+        q11 = calc_input_from_gold(self.gold["Q11"], self.generations)
+        second = q11.visit.items[0].model_copy(update={"cost_krw": 20000})
+        r = calculate(vary(q11, cost_krw=100000, items=[second]), self.rules)
+        self.assertEqual((r.amount_status, r.amount_krw), ("computed", 70000))
+        self.assertEqual(r.formula, "(100,000 - max(30,000, 30,000)) + (max(20,000 - max(30,000, 6,000), 0))")
+
+
 class RuleTableTest(unittest.TestCase):
     """규칙표 편집 실수를 잡는다: 규칙 종류↔단위, 시행 기간 순서, 같은 규칙 종류가 둘 맞는 경우(리뷰 결정 20)."""
 

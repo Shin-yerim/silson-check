@@ -29,8 +29,8 @@ from rules.counters import count_fss_eswt, count_policy, managed_dosu_over_annua
 
 
 class CalcNotSupported(NotImplementedError):
-    """아직 계산하지 않는 범위(이력 세기, 같은 날 여러 치료 등). 흐름은 이것을 잡아 '아직 계산하지 않는 경우' 안내로 바꾼다.
-    입력이 비어 있는 경우에는 쓰지 않는다(그때는 needs_input + ASK_*)."""
+    """아직 계산하지 않는 범위(같은 날 치료·영수증 칸이 다른 항목 합치기, 여러 항목 중간에 연간 횟수 한도를 넘는 진료 등).
+    흐름은 이것을 잡아 '아직 계산하지 않는 경우' 안내로 바꾼다. 입력이 비어 있는 경우에는 쓰지 않는다(그때는 needs_input + ASK_*)."""
 
 
 class RuleTableError(ValueError):
@@ -210,9 +210,10 @@ def calculate(calc_input: CalcInput, rules: list[RuleRow]) -> CalcResult:
     if any(it.treatment is None for it in items):
         return CalcResult(amount_status="needs_input", ask_back=["ASK_TREATMENT"])
 
-    # 2. 같은 날 치료나 영수증 칸이 다른 항목이 섞이면 항목별 판정·합치기가 필요하다(아직 안 함). 아래 판정은 첫 항목으로 한다.
-    if len({(it.treatment, it.billing_category) for it in items}) > 1:
-        raise CalcNotSupported("같은 날 치료나 영수증 칸이 다른 항목을 판정·합치는 계산 전이에요(visit.items)")
+    # 2. 같은 날 치료·영수증 칸·면책 여부(단순 피로)가 다른 항목이 섞이면 항목별 판정·합치기가 필요하다(아직 안 함).
+    #    이 셋이 모두 같아야 아래 판정을 첫 항목으로 해도 항목 순서와 무관하다. 부위만 다른 것(정답 Q11)은 그대로 계산한다.
+    if len({(it.treatment, it.billing_category, it.disease in FATIGUE_DISEASES) for it in items}) > 1:
+        raise CalcNotSupported("같은 날 치료·영수증 칸·면책 여부가 다른 항목을 판정·합치는 계산 전이에요(visit.items)")
 
     # 3. 기준·안내는 금액을 바꾸지 않고 주의 코드(답변 ②층)만 붙인다.
     standards = _standard_rows(rules, ci)
@@ -281,7 +282,7 @@ def calculate(calc_input: CalcInput, rules: list[RuleRow]) -> CalcResult:
                        coverage=coverage, warnings=std_warnings, counters=policy.counters)
     if policy.crosses_limit:
         raise CalcNotSupported("이번 진료의 여러 항목 중간에 연간 횟수 한도를 넘는 계산 전이에요")
-    fss_counters, fss_warnings, fss_rows = count_fss_eswt(standards, ci, "FSS_ESWT")
+    fss_counters, fss_warnings = count_fss_eswt(standards, ci, "FSS_ESWT")
     std_warnings = list(dict.fromkeys(std_warnings + fss_warnings))
     counters = policy.counters + fss_counters
     if policy.review_needed:
@@ -309,7 +310,9 @@ def calculate(calc_input: CalcInput, rules: list[RuleRow]) -> CalcResult:
         deductible += group_deductible
         amount += max(cost - group_deductible, 0)
         # 식은 '비용 - max(정액, 비율 금액)' 모양을 지킨다(합산한 묶음은 합계만). 검색 쪽 formula_text()가 이 모양을 읽는다.
-        parts.append(f"{cost:,} - max({fixed.value:,}, {ratio_part:,})")
+        # 공제가 비용보다 커서 0원이 되면 식에도 0원 하한을 드러낸다(이때 formula_text()는 풀어 쓰지 않고 식만 보인다).
+        part = f"{cost:,} - max({fixed.value:,}, {ratio_part:,})"
+        parts.append(f"max({part}, 0)" if cost < group_deductible else part)
     formula = " + ".join(f"({p})" for p in parts) if len(parts) > 1 else parts[0]
     used = [fixed, ratio] + policy.used_rows + standards
     warnings = list(std_warnings)

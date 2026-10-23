@@ -110,8 +110,11 @@ def count_policy(rows: dict[str, RuleRow], ci: CalcInput, n_items: int, is_three
         return out
 
     # 일반 비급여 통원: 같은 날은 한 번(1일·1회 모두 날짜로 셈), 3대비급여 치료는 다른 담보라 뺀다.
-    days = {h.date for h in ci.history if in_year(h) and h.treatment not in three_treatments}
-    assumed = sum(1 for h in ci.history if in_year(h) and h.treatment not in three_treatments and _paid(h) is None)
+    # '보상 여부를 몰라 보상한 것으로 센' 횟수도 같은 단위(날짜)로: 그날 보상받은 기록이 하나도 없고 모름만 있는 날.
+    counted = [h for h in ci.history if in_year(h) and h.treatment not in three_treatments]
+    days = {h.date for h in counted}
+    paid_days = {h.date for h in counted if _paid(h)}
+    assumed = len(days - paid_days)
     out.used_rows.append(visit_limit)
     out.counters.append(CounterStatus(counter_group=visit_limit.counter_group or visit_limit.rule_id, period="policy_year",
                                       period_start=start, period_end=end, used_count=len(days),
@@ -126,27 +129,29 @@ def _first_on_or_after(dates: list[date], since: date) -> date | None:
     return min(after) if after else None
 
 
-def count_fss_eswt(standards: list[RuleRow], ci: CalcInput, group: str) -> tuple[list[CounterStatus], list[str], list[RuleRow]]:
+def count_fss_eswt(standards: list[RuleRow], ci: CalcInput, group: str) -> tuple[list[CounterStatus], list[str]]:
     """금감원 체외충격파 기준(연 12회·부위당 6회·주 1회)을 이력으로 센다. 금액은 바꾸지 않고 주의만 돌려준다(②층)."""
     v = ci.visit
     rows = {r.param: r for r in standards if r.counter_group == group}
     if not rows or not ci.history:
-        return [], [], []
+        return [], []
     since = min(r.visit_from for r in rows.values() if r.visit_from)
     hist = [h for h in ci.history if h.treatment == v.treatment and since <= h.date < v.visit_date]
     start = _first_on_or_after([h.date for h in hist] + [v.visit_date], since)
     end = _anniversary(start, start.year + 1) - timedelta(days=1)
     hist = [h for h in hist if h.date >= start]
     items = v.all_items()
-    counters, warnings, used = [], [], []
-    if "annual_count" in rows:
+    counters, warnings = [], []
+    # 원문은 '연간'을 첫 1년(시행 후 첫 치료일부터 1년)만 정한다(보도자료 2026-06-24). 그 뒤 기간은 짐작하지 않고
+    # 연 12회·부위당 6회는 세지 않는다(CONTRACT 10장 21번). 주 1회는 '연간'과 무관해 계속 본다.
+    in_first_year = v.visit_date <= end
+    if "annual_count" in rows and in_first_year:
         limit = rows["annual_count"].value
         counters.append(CounterStatus(counter_group=group, period="fss_eswt_year", period_start=start, period_end=end,
                                       used_count=len(hist), count_limit=limit))
-        used.append(rows["annual_count"])
         if len(hist) + len(items) > limit:
             warnings.append("FSS_ESWT_TOTAL_LIMIT")
-    if "part_annual_count" in rows:
+    if "part_annual_count" in rows and in_first_year:
         limit = rows["part_annual_count"].value
         for part in sorted({p for it in items for p in it.body_parts or []}):
             n = sum(1 for h in hist if part in (h.body_parts or []))
@@ -154,13 +159,11 @@ def count_fss_eswt(standards: list[RuleRow], ci: CalcInput, group: str) -> tuple
                                           used_count=n, count_limit=limit, body_part=part))
             if n + 1 > limit:
                 warnings.append("FSS_ESWT_PART_LIMIT")
-        used.append(rows["part_annual_count"])
     if "weekly_count" in rows:
         week = v.visit_date.isocalendar()[:2]  # 주 = 월~일(10장 7번)
         if sum(1 for h in hist if h.date.isocalendar()[:2] == week) + 1 > rows["weekly_count"].value:
             warnings.append("FSS_ESWT_WEEKLY")
-        used.append(rows["weekly_count"])
-    return counters, list(dict.fromkeys(warnings)), used
+    return counters, list(dict.fromkeys(warnings))
 
 
 def managed_dosu_over_annual(standards: list[RuleRow], ci: CalcInput, group: str) -> bool:

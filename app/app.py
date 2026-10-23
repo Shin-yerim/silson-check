@@ -1,0 +1,188 @@
+"""실손Check 화면 (Streamlit). 실행(저장소 맨 위에서): streamlit run app/app.py
+
+증권(또는 상품명·가입일) + 질문 + 진료 정보 → UserInput → answer() → 3층 답변·근거 쪽·원문 보기.
+- answer()는 retrieval/pipeline.py(검색·답변 담당)가 올라오면 그걸 쓰고, 없으면 app/demo_answer.py의 임시 흐름(검색·LLM 없이 계산만)을 쓴다.
+- 질문·질환명은 mask_pii()로 가린 뒤 넘긴다. 입력과 답변은 저장하지 않는다(세션이 끝나면 사라짐).
+- 증권 PDF 읽기(data/certificate.py)는 아직 없어서, 지금은 상품명·가입일·담보를 직접 입력한다.
+"""
+
+from __future__ import annotations
+
+import sys
+from datetime import date
+from pathlib import Path
+
+import streamlit as st
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from schemas import (  # noqa: E402
+    AMOUNT_STATUS_LABELS, ANSWER_LAYER_LABELS, BILLING_LABELS, BODY_PART_LABELS, CAUSE_LABELS, COVERAGE_LABELS,
+    DISEASE_LABELS, FACILITY_LABELS, TREATMENT_LABELS, Certificate, CoverageItem, ExperimentConfig, GoldItem,
+    HistoryItem, UserInput, VisitInfo, mask_pii, read_jsonl,
+)
+from app import demo_answer  # noqa: E402
+
+try:  # 진짜 입구(검색·답변 담당). 아직 없으면 임시 흐름을 쓴다.
+    from retrieval.pipeline import answer as real_answer  # type: ignore
+except Exception:  # noqa: BLE001
+    real_answer = None
+
+GOLD = ROOT / "eval" / "gold" / "gold_team_v0.jsonl"
+FINAL_CONFIG = ExperimentConfig(
+    config_id="final", title="Hybrid + 판·시행일 필터 + 별칭 + 규칙표 계산", retrieval="hybrid",
+    index_layers=["policy", "fss_standard", "fss_case", "notice"], version_filter=True, date_filter=True,
+    aliases=True, calc="rule_table",
+)
+UNKNOWN = "모름"
+LAYER_ICON = {"policy_amount": "①", "public_caution": "②", "unknown": "③"}
+
+
+def opt(labels: dict[str, str], unknown: bool = True) -> list[str | None]:
+    return ([None] if unknown else []) + list(labels)
+
+
+def fmt(labels: dict[str, str]):
+    return lambda k: UNKNOWN if k is None else labels[k]
+
+
+# ---------------------------------------------------------------- 입력
+def certificate_form() -> Certificate | None:
+    st.subheader("1. 보험증권")
+    up = st.file_uploader("증권 PDF 올리기 (준비 중)", type=["pdf"], help="증권 읽기 기능이 붙기 전까지는 아래에 직접 입력해 주세요.")
+    if up is not None:
+        st.info("증권 자동 읽기는 아직 준비 중이에요. 증권에 적힌 상품명·가입일·담보를 아래에 입력해 주세요. 올린 파일은 저장하지 않아요.")
+    names = [v.product_name for v in demo_answer.versions()]
+    choice = st.selectbox("상품명", names + ["직접 입력"], help="증권 상품명 끝의 (26.02) 같은 판 표시로 약관을 골라요.")
+    product = st.text_input("상품명 직접 입력", "") if choice == "직접 입력" else choice
+    insurer = st.text_input("보험사", "KB손해보험")
+    contract = st.date_input("가입일(계약일)", value=None, min_value=date(2000, 1, 1), max_value=date(2030, 12, 31))
+    v = next((v for v in demo_answer.versions() if v.product_name == product), None)
+    covs = st.multiselect("가입한 담보", list(COVERAGE_LABELS), default=v.coverages_offered if v else [], format_func=COVERAGE_LABELS.get)
+    cap = st.number_input("통원 1회(5세대 비중증은 1일)당 가입금액(원)", min_value=0, value=200000, step=10000)
+    if not product and contract is None:
+        return None
+    is_g5 = v is not None and v.generation == 5
+    items = []
+    for c in covs:
+        three = c in ("three_nonbenefit", "severe_three_nonbenefit")
+        basis = "per_day" if (is_g5 and c.startswith("nonsevere") and c != "nonsevere_mri") else "per_visit"
+        items.append(CoverageItem(code=c, outpatient_cap_krw=None if three or c == "nonsevere_mri" else cap,
+                                  outpatient_cap_basis=None if three or c == "nonsevere_mri" else basis))
+    return Certificate(insurer=insurer.strip() or "KB손해보험", product_name=product or None, contract_date=contract,
+                       coverages=items, source="form", masked=True)
+
+
+def visit_form() -> tuple[str, VisitInfo, list[HistoryItem] | None]:
+    st.subheader("2. 질문과 진료 정보")
+    st.caption("이름·주민번호·전화번호는 적지 마세요.")
+    q = st.text_area("질문", placeholder="예: 9월 10일에 체외충격파 1회 받고 12만 원 냈어요. 얼마 받을 수 있어요?")
+    c1, c2 = st.columns(2)
+    with c1:
+        vdate = st.date_input("진료일", value=None, min_value=date(2020, 1, 1), max_value=date(2030, 12, 31))
+        vtype = st.selectbox("통원/입원", [None, "outpatient", "inpatient"], format_func=lambda k: {None: UNKNOWN, "outpatient": "통원", "inpatient": "입원"}[k], index=1)
+        treat = st.selectbox("받은 치료", opt(TREATMENT_LABELS), format_func=fmt(TREATMENT_LABELS))
+        cause = st.selectbox("원인", opt(CAUSE_LABELS), format_func=fmt(CAUSE_LABELS), index=2)
+        parts = st.multiselect("치료 부위", list(BODY_PART_LABELS), format_func=BODY_PART_LABELS.get)
+    with c2:
+        disease = st.selectbox("질환", opt(DISEASE_LABELS), format_func=fmt(DISEASE_LABELS))
+        disease_text = st.text_input("질환명(자유롭게)", "")
+        sev = st.selectbox("산정특례 대상 질환 치료인가요? (5세대만)", [None, "severe", "non_severe"],
+                           format_func=lambda k: {None: UNKNOWN, "severe": "예 (중증)", "non_severe": "아니요 (비중증)"}[k])
+        fac = st.selectbox("의료기관", opt(FACILITY_LABELS), format_func=lambda k: UNKNOWN if k is None else FACILITY_LABELS[k].split(".")[0])
+        cost_known = st.checkbox("진료비를 알아요", value=True)
+        cost = st.number_input("본인이 낸 진료비(원)", min_value=0, value=0, step=1000, disabled=not cost_known)
+        bill = st.selectbox("영수증 칸", opt(BILLING_LABELS), format_func=lambda k: UNKNOWN if k is None else ("급여" if k == "benefit" else "비급여"))
+
+    st.markdown("**이전에 같은 치료를 받은 적**")
+    hist_mode = st.radio("이전 치료", ["없음", "모름", "있음"], horizontal=True, label_visibility="collapsed")
+    history: list[HistoryItem] | None = [] if hist_mode == "없음" else None
+    if hist_mode == "있음":
+        rows = st.data_editor(
+            [{"날짜": None, "치료": treat or "eswt", "영수증 칸": "nonbenefit"}], num_rows="dynamic", use_container_width=True,
+            column_config={
+                "날짜": st.column_config.DateColumn("날짜", required=True),
+                "치료": st.column_config.SelectboxColumn("치료", options=list(TREATMENT_LABELS), required=True),
+                "영수증 칸": st.column_config.SelectboxColumn("영수증 칸", options=list(BILLING_LABELS)),
+            },
+        )
+        history = [HistoryItem(date=r["날짜"], treatment=r["치료"], billing_category=r.get("영수증 칸"))
+                   for r in rows if r.get("날짜") and r.get("치료")]
+    visit = VisitInfo(visit_date=vdate, visit_type=vtype, treatment=treat, cause=cause, body_parts=parts or None,
+                      disease=disease, disease_text=mask_pii(disease_text) if disease_text else None, severity=sev,
+                      facility_type=fac, cost_krw=int(cost) if cost_known and cost > 0 else None, billing_category=bill)
+    return q, visit, history
+
+
+# ---------------------------------------------------------------- 답변
+def show_answer(a) -> None:
+    st.divider()
+    st.subheader("답변")
+    status = AMOUNT_STATUS_LABELS[a.shown_status].split(" (")[0]
+    if a.shown_status == "computed":
+        st.metric("약관상 예상 금액", f"{a.shown_amount_krw:,}원")
+    else:
+        st.markdown(f"**금액 상태:** {status}")
+    if a.ask_back_text:
+        st.warning("더 알려 주세요: " + a.ask_back_text)
+    for layer in a.layers:
+        with st.container(border=True):
+            st.markdown(f"**{LAYER_ICON[layer.layer]} {ANSWER_LAYER_LABELS[layer.layer].split(':')[0][2:]}**")
+            st.write(layer.text)
+            for c in layer.citations:
+                doc = demo_answer.documents().get(c.doc_id)
+                where = f"인쇄 {c.page_printed}쪽" if c.page_printed else "원문"
+                with st.expander(f"근거: {doc.title if doc else c.doc_id} · {where} · {c.article or ''}"):
+                    found = demo_answer.chunks_for(c.doc_id, c.page_pdf, c.page_pdf_end)
+                    if not found:
+                        st.caption("이 문서의 원문 조각은 아직 없어요.")
+                    for ch in found:
+                        st.caption(f"{ch.article or ''} (PDF {ch.page_pdf}쪽)")
+                        st.text(ch.text)
+    st.caption(a.disclaimer)
+
+
+# ---------------------------------------------------------------- 페이지
+def main() -> None:
+    st.set_page_config(page_title="실손Check", page_icon="🩺", layout="wide")
+    st.title("실손Check")
+    st.caption("KB손해보험 실손(4세대 24.01·26.02판, 5세대 26.07판) 통원 치료의 예상 보험금을 약관 근거와 함께 알려 드려요.")
+
+    with st.sidebar:
+        st.header("설정")
+        mode = st.radio("입력 방식", ["직접 입력", "정답지 예시 불러오기"])
+        use_real = real_answer is not None and st.toggle("검색·LLM 답변 사용", value=True)
+        if real_answer is None:
+            st.info("검색·LLM 답변(answer())이 아직 연결 전이라, 규칙표 계산만으로 답해요.")
+
+    if mode == "정답지 예시 불러오기":
+        gold = {g.item_id: g for g in read_jsonl(GOLD, GoldItem)}
+        gid = st.selectbox("예시 문항", list(gold), format_func=lambda k: f"{k} · {gold[k].input.question}")
+        ui = gold[gid].input
+        with st.expander("이 예시의 입력 보기"):
+            st.json(ui.model_dump(mode="json", exclude_none=True))
+        submitted = st.button("답변 받기", type="primary")
+    else:
+        cert = certificate_form()
+        q, visit, history = visit_form()
+        submitted = st.button("답변 받기", type="primary")
+        ui = None
+        if submitted:
+            if not q.strip():
+                st.error("질문을 적어 주세요.")
+                return
+            ui = UserInput(question=mask_pii(q.strip()), certificate=cert, visit=visit, history=history, pii_masked=True)
+
+    if submitted and ui is not None:
+        try:
+            a = real_answer(ui, FINAL_CONFIG) if use_real else demo_answer.answer_demo(ui)
+        except Exception as e:  # noqa: BLE001  화면이 멈추지 않게 오류를 보여 준다
+            st.error(f"답변을 만들다 오류가 났어요: {type(e).__name__}: {e}")
+            return
+        show_answer(a)
+
+
+if __name__ == "__main__":  # streamlit run app/app.py
+    main()

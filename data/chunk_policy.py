@@ -43,10 +43,14 @@ PARA_START = re.compile(
     r"^(" + BROKEN_PARA_MARK + r"|[①-⑳]|\(\d+\)\s*\S|\d+\.\s|[가-하]\.\s|주\)|※|[-•∙▶■□○◎]|【|[＜<]표\d|예\s?시|부\s?가\s?설\s?명)"
 )
 # 조항 제목은 그 줄에 제목만 있을 때만 인정한다. 본문 줄 첫머리의 참조('제4조([별표3]…')를 제목으로 읽지 않게
-ARTICLE = re.compile(r"^제\s?(\d+)조(의\d+)?\s*\(([^()\[\]]{1,40})\)$")
+ARTICLE = re.compile(r"^제\s?(\d+)조(의\d+)?\s*\(((?:[^()\[\]]|\([^()\[\]]*\)){1,60})\)$")
+# ↑ 제목 안 괄호 한 겹까지 허용: '제27조(보험료의 납입이 연체되는 경우 납입최고(독촉)와 계약의 해지)'
 HO = re.compile(r"^(\d+)\.\s")                                       # 1. 2. … 호
 SUBHEAD = re.compile(r"^\((\d+)\)\s*([0-9가-힣A-Za-z· ]{2,20})$")  # (3) 3대비급여
 CHAPTER = re.compile(r"^제\s?\d+\s?[관장]\s")                        # 제 2관 회사가 보상하는 사항
+# 테두리 상자의 이름표. 이름표 줄('용 어 풀 이 | 부활')은 혼자 한 문단이고, 그 아래 설명은 다음 문단이다
+BOX_LABEL = re.compile(r"^(용\s?어\s?풀\s?이|부\s?가\s?설\s?명|관\s?련\s?법\s?규|유\s?의\s?사\s?항|예\s?시)(?=\s|$)")
+TERM_LINE = re.compile(r"^∙\s?\S.{0,18}$")                         # '∙ 보험나이 계산'처럼 용어만 있는 줄
 TABLE_TITLE = re.compile(r"^[＜<]표\d+[＞>]")
 HEADER_ROW = re.compile(r"^(구\s?분|용\s?어\s?풀\s?이|항\s?목)\s*\|")
 # 약관·특약 제목줄 → 조각의 section 이름
@@ -194,7 +198,7 @@ class Builder:
     paras: list[Para] = field(default_factory=list)
     para_count: int = 0
     cur_para: str | None = None
-
+    section_title: str | None = None  # 약관·특약 제목줄. 그 섹션 첫 조각 앞에 붙인다
     def label(self) -> str | None:
         if not self.article:
             return None
@@ -205,6 +209,8 @@ class Builder:
         self.seq[first] += 1
         p1, p2 = self.printed.get(first), self.printed.get(last)
         printed = p1 if first == last or not p2 else f"{p1}-{p2}"
+        if self.section_title:
+            text, self.section_title = f"{self.section_title}\n{text}", None
         self.chunks.append(Chunk(
             chunk_id=f"{self.doc.doc_id}-p{first:03d}-{self.seq[first]:02d}", doc_id=self.doc.doc_id, text=text,
             layer="policy", generation=self.doc.generation, version_label=self.doc.version_label,
@@ -246,29 +252,45 @@ class Builder:
 
     @staticmethod
     def _span(g: list[Para]) -> str:
-        """나눈 조각의 항·호 범위. 예: '①~③', '② 12~18호'"""
+        """나눈 조각의 항·호 범위. 예: '①~③', '② 12~18호', '⑧ 2호~⑨'(⑧항 2호에서 시작해 ⑨항까지)"""
+        def hos_label(ps: list[Para]) -> str:
+            hos = [x.ho for x in ps if x.ho]
+            if not hos:
+                return ""
+            if len(hos) == 1:
+                return f" {hos[0]}호"
+            return f" {hos[0]}~{hos[-1]}호" if hos == sorted(hos) else f" {hos[0]}호 이하"  # 목록 안에 다른 번호 목록이 섞임
+
+        g = [x for x in g if not x.head] or g  # 조항·소제목 머리글은 항 번호가 없어 범위 계산에서 뺀다
         nos = [x.para_no for x in g if x.para_no]
-        if len(nos) > 1 or (nos and g[0].para_no):
-            return nos[0] + (f"~{nos[-1]}" if nos[-1] != nos[0] else "")
-        hos = [x.ho for x in g if x.ho]
-        para = g[0].in_para or ""
-        if not hos:
-            return para
-        if len(hos) == 1:
-            return f"{para} {hos[0]}호".strip()
-        if hos == sorted(hos):
-            return f"{para} {hos[0]}~{hos[-1]}호".strip()
-        return f"{para} {hos[0]}호 이하".strip()  # 목록 안에 다른 번호 목록이 섞임
+        if g[0].para_no:
+            start = g[0].para_no
+        else:  # 항 중간에서 시작: 그 항 번호와, 다음 항이 나오기 전까지의 호 범위
+            lead = g[:next((i for i, x in enumerate(g) if x.para_no), len(g))]
+            start = ((g[0].in_para or "") + hos_label(lead)).strip()
+        if nos and nos[-1] != (g[0].para_no or g[0].in_para):
+            return f"{start}~{nos[-1]}"
+        if g[0].para_no and not nos[1:]:
+            return (start + hos_label(g[1:])).strip()
+        return start
 
     def add_paragraph(self, text: str, page: int):
         text = text.strip()
+        if text.startswith("(【갱신계약】") and self.section_title:
+            self.section_title += f" {text}"
+            return
         if not text or DROP_LINES.match(text):
             return
         for pat, name in SECTION_HEADS:
             if pat.search(text):
                 self.flush()
                 self.section, self.article, self.subhead = name, None, None
+                self.section_title = text
                 return
+        m = BOX_LABEL.match(text)
+        if m:  # '용 어 풀 이 | 부활' → '용어풀이 | 부활'
+            rest = text[m.end():].lstrip(" |")
+            text = re.sub(r"\s", "", m.group(1)) + (f" | {rest}" if rest else "")
         if CHAPTER.match(text):
             self.flush()
             self.article, self.subhead = None, None
@@ -363,17 +385,27 @@ def chunk_doc(doc: PolicyDoc) -> list[Chunk]:
             for page in pages:
                 for blk in page.blocks:
                     if isinstance(blk, Table):
+                        # 상자(표) 맨 위의 한 칸짜리 줄은 표가 아니라 앞 칸에서 이어지는 본문이다
+                        # (5세대 p.72: 앞 칸 '…예외로' 다음 상자 첫 줄 '합니다.'). 본문 흐름에 돌려놓는다.
+                        rows = list(blk.rows)
+                        while rows and len(rows[0]) == 1 and not (TABLE_TITLE.match(rows[0][0]) or HEADER_ROW.match(rows[0][0])):
+                            t = rows.pop(0)[0].strip()
+                            if PARA_START.match(t) or BOX_LABEL.match(t):
+                                close_para()
+                            buf.append(Line(t, blk.page, blk.top, 0))
                         close_para()
-                        b.add_table(blk)
+                        if rows:
+                            b.add_table(Table(rows, blk.page, blk.top))
                         continue
                     t = blk.text.strip()
                     # 제목줄(조항·소제목·약관 이름)은 앞뒤 문단과 섞이지 않게 혼자 한 문단으로 둔다
-                    heading = bool(ARTICLE.match(t) or SUBHEAD.match(t) or DROP_LINES.match(t)
-                                   or any(p.search(t) for p, _ in SECTION_HEADS))
+                    heading = bool(ARTICLE.match(t) or SUBHEAD.match(t) or DROP_LINES.match(t) or CHAPTER.match(t)
+                                   or BOX_LABEL.match(t) or any(p.search(t) for p, _ in SECTION_HEADS))
                     if heading or PARA_START.match(t):
                         close_para()
                     buf.append(blk)
-                    if heading:
+                    # 용어만 있는 줄('∙ 보험나이 계산')도 설명과 줄을 나눈다
+                    if heading or (TERM_LINE.match(t) and " | " not in t):
                         close_para()
             close_para()
             b.flush()

@@ -18,6 +18,7 @@ SIDE_TAB_X0 = 750       # 이 오른쪽(x)은 세로 색인 글자(별표·약�
 GUTTER_SEARCH = (300, 540)  # 단 사이 빈 띠를 찾는 x 범위
 GUTTER_MIN_WIDTH = 8    # 이만큼 비어 있어야 2단으로 본다
 LINE_TOL = 3            # 같은 줄로 묶는 y 차이
+CELL_GAP = 12           # 한 줄 안 단어 사이가 이보다 넓으면 다른 칸이다(본문 2~4pt, 용어풀이 상자의 이름과 내용 사이 약 20pt)
 BROKEN_PARA_MARK = ""  # 깨진 항 번호(①②③…). 조항 안에서 순서대로 다시 붙인다
 
 
@@ -56,7 +57,11 @@ def _group_lines(words: list[dict], page: int) -> list[Line]:
     out = []
     for ws in lines:
         ws.sort(key=lambda w: w["x0"])
-        out.append(Line(" ".join(w["text"] for w in ws), page, ws[0]["top"], ws[0]["x0"]))
+        text = ws[0]["text"]
+        for a, b in zip(ws, ws[1:]):
+            # '용 어 풀 이 | 부활', '∙ 보험가입금액 제한 | 피보험자가…'처럼 상자 안 두 칸을 ' | '로 나눈다
+            text += (" | " if b["x0"] - a["x1"] > CELL_GAP else " ") + b["text"]
+        out.append(Line(text, page, ws[0]["top"], ws[0]["x0"]))
     return out
 
 
@@ -146,18 +151,29 @@ def _table_rows(t, words: list[dict], page: int, join) -> list[list[str]]:
     단어 위치로 직접 모은다. 다른 칸을 품은 바깥 상자는 건너뛴다.
     """
     cells = [c for c in t.cells if not _contains_other(c, t.cells)]
-    rows: dict[float, list] = {}
+    tops = sorted({round(c[1]) for c in cells})
+    rows: dict[float, list] = {top: [] for top in tops}
     for c in cells:
-        rows.setdefault(round(c[1]), []).append(c)
+        # 여러 줄에 걸친 합친 칸(진단금, 대인, '3대 비급여' 묶음)은 걸친 줄마다 넣는다. 첫 줄에만 붙으면
+        # 아래 줄 조각을 따로 읽을 때 어느 묶음인지 알 수 없다.
+        for top in tops:
+            if round(c[1]) <= top < c[3] - 1:
+                rows[top].append(c)
+    rightmost = max(c[2] for c in cells) if cells else 0
+    text_of: dict[tuple, str] = {}
     out = []
-    for top in sorted(rows):
+    for top in tops:
         texts = []
-        row = sorted(rows[top], key=lambda c: c[0])
-        for i, c in enumerate(row):
-            right = c[2] + (8 if i == len(row) - 1 else 0)  # 맨 오른쪽 칸만 테두리 넘는 글자를 받는다
-            ws = [w for w in words if c[0] <= (w["x0"] + w["x1"]) / 2 <= right and c[1] <= (w["top"] + w["bottom"]) / 2 <= c[3]]
-            if ws:
-                texts.append(join([ln.text for ln in _group_lines(ws, page)]))
+        for c in sorted(rows[top], key=lambda c: c[0]):
+            if c not in text_of:
+                right = c[2] + (8 if c[2] >= rightmost - 1 else 0)  # 맨 오른쪽 칸만 테두리 넘는 글자를 받는다
+                ws = [w for w in words if c[0] <= (w["x0"] + w["x1"]) / 2 <= right and c[1] <= (w["top"] + w["bottom"]) / 2 <= c[3]]
+                lines = [ln.text for ln in _group_lines(ws, page)]
+                spans = sum(1 for tp in tops if round(c[1]) <= tp < c[3] - 1) > 1
+                # 합친 칸의 글은 좁은 칸에 세로로 끊겨 있어('「근 / 골격계이학 / 요법치료·') 띄어쓰기 없이 잇는다
+                text_of[c] = ("".join(lines) if spans else join(lines)) if lines else ""
+            if text_of[c]:
+                texts.append(text_of[c])
         if texts:
             out.append(texts)
     return out

@@ -1478,7 +1478,7 @@ def build_examples() -> dict[str, BaseModel]:
                           key_points=["약관은 각 치료행위를 1회로 보고 각각 공제·한도", "금감원 기준은 동일 회차 1개 부위 의료비만",
                                       "부위당 6회는 어깨·발목 각각", "어느 부위 한도에서 빼는지는 확인 불가"]),
         gold_evidence=[GoldEvidence(doc_id="KB_4G_2602", page_pdf=80, page_printed="79", article="비급여 특약 제3조 ④ 1호"),
-                       GoldEvidence(doc_id="FSS_ESWT_2606", page_pdf=1, article="3. ㈏")],
+                       GoldEvidence(doc_id="FSS_ESWT_2607", page_pdf=1, article="3. ㈏")],
         source="사전기획서 v4 수정본 9.1 예시 4", author="정재우",
     )
     ex["gold_version_unsupported"] = GoldItem(  # v4 수정본 예시 7: 범위 밖이 정답이라 required 근거가 없어도 된다

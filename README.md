@@ -21,6 +21,7 @@ python schemas.py      # "문제 없음"이 나오면 준비 끝
 ## 변경 이력
 | 날짜 | 내용 | PR |
 |---|---|---|
+| 2026-10-23 | 화면: '치료 목적' 칸(질환·통증 치료 / 단순 피로 해소) 추가, 단순 피로는 질환 목록에서 뺌. 질문에 피로 신호가 있으면(retrieval fatigue_signal) 치료 목적을 묻고, '예'일 때만 disease=simple_fatigue와 filled_from_text=['visit.disease']를 채움 | (main 직접 반영) |
 | 2026-10-23 | data/raw/외부기준/에 금융위 5세대 실손 출시 Q&A PDF(2026-05-06, 원본 그대로) 추가, data/raw/README.txt와 외부기준 메타데이터에 한 줄. CONTRACT 10장 4번 '채택 전' → 팀 채택. 문서 목록·조각은 데이터 담당 | (main 직접 반영) |
 | 2026-10-23 | 팀 정답 Q17 입력에 disease="simple_fatigue"(약속 v0.4)를 넣고 다시 만듦. 화면 임시 흐름 기준 정답 일치 29/30(남은 Q28은 범위 밖 주제 판정) | (main 직접 반영) |
 | 2026-10-23 | 별칭 사전 data/processed/aliases.csv(34줄: 도수→도수치료·5세대 근골격계 이학요법치료, 충격파, 증식, 주사, 초음파, 같은 날, 두 부위, 번, 피로 등)와 점검 data/check_aliases.py·테스트 data/test_aliases.py. 팀 정답 필수 근거 BM25 Hit@5 9/23 → 20/23(놓친 문항 없음) | [#16](https://github.com/JJW000719/LG-CNS-KG-Project-2/pull/16) |

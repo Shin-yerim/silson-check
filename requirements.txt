@@ -1,0 +1,26 @@
+# 실손Check 공용 패키지 (설치: pip install -r requirements.txt)
+# 버전은 CONTRACT.md 1장에서 데이터 형식 약속을 점검한 조합이에요. 바꿀 때는 단톡방에 먼저 알려요.
+
+# 데이터 형식 (schemas.py)
+pydantic==2.14.1
+
+# 약관 PDF 추출·청킹 (data/)
+pdfplumber==0.11.10
+kiwipiepy==0.24.0
+
+# 검색 (retrieval/)
+rank_bm25==0.2.2
+chromadb==1.5.9
+langchain-chroma==1.1.0
+
+# 답변 생성 (retrieval/)
+langchain-openai==1.7.2
+openai==3.8.0
+python-dotenv
+
+# 화면 (app/)
+streamlit
+
+# 참고
+# - 버전을 적지 않은 python-dotenv·streamlit은 처음 설치한 사람이 `pip show 패키지이름`으로 버전을 확인해 고정해 주세요.
+# - data/check_chunks.py의 원문 대조표는 pdftotext(poppler)를 써요. pip가 아니라 따로 설치해요(Windows: poppler 배포판, macOS: brew install poppler).

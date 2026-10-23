@@ -1,6 +1,14 @@
 # LG-CNS-KG-Project-2
 실손 Check 프로젝트입니다!
 
+## 설치
+
+```bash
+pip install -r requirements.txt
+cp .env.example .env   # Windows는 copy .env.example .env, 그다음 .env에 OPENAI_API_KEY를 채워요
+python schemas.py      # "문제 없음"이 나오면 준비 끝
+```
+
 ## 주요 문서
 - [데이터 형식 약속](CONTRACT.md): 정본은 [schemas.py](schemas.py)예요. `python schemas.py`로 자체 점검해요.
 - [워크플로·역할 분담](docs/silson-check-workflow.html): 내려받아 브라우저로 열어요.
@@ -11,6 +19,7 @@
 ## 변경 이력
 | 날짜 | 내용 | PR |
 |---|---|---|
+| 2026-10-23 | requirements.txt(CONTRACT.md 1장 버전 + rank_bm25·pdfplumber·python-dotenv·streamlit)와 .env.example을 더하고 README에 설치 방법을 적음 | (main 직접 반영) |
 | 2026-10-23 | 문서 목록·판 목록 초안(eval/gold/team_*_v0.json)을 data/processed/documents.json·policy_versions.json으로 옮기고 정본으로 정함 | (main 직접 반영) |
 | 2026-10-23 | schemas.py 예시 정답(1481줄)과 CONTRACT.md doc_id 설명(139줄)에 남은 옛 문서 id FSS_ESWT_2606을 v0.3 id FSS_ESWT_2607로 고침(동작 변화 없음) | (main 직접 반영) |
 | 2026-10-23 | 팀 정답 Q10 질문을 '진찰·비급여 초음파 검사'로 바꾸고 reviewed로 표시(30문항 모두 검수 완료) | (main 직접 반영) |

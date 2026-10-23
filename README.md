@@ -21,7 +21,7 @@ python schemas.py      # "문제 없음"이 나오면 준비 끝
 ## 변경 이력
 | 날짜 | 내용 | PR |
 |---|---|---|
-| 2026-10-23 | 외부기준 5개·분쟁사례 4건을 항목·문답 단위로 잘라(data/chunk_text.py) chunks.jsonl에 45조각을 더함(약관 502 + 외부 45 = 547). 기준·안내는 effective_from을 채움. chunk_policy.py는 약관 밖 조각을 지우지 않게, check_chunks.py는 문서 목록 일치·시행일 필터까지 보게 함 | (PR 번호) |
+| 2026-10-23 | 외부기준 5개·분쟁사례 4건을 항목·문답 단위로 잘라(data/chunk_text.py) chunks.jsonl에 45조각을 더함(약관 502 + 외부 45 = 547). 기준·안내는 effective_from을 채움. chunk_policy.py는 약관 밖 조각을 지우지 않게, check_chunks.py는 문서 목록 일치·시행일 필터까지 보게 함 | [#10](https://github.com/JJW000719/LG-CNS-KG-Project-2/pull/10) |
 | 2026-10-23 | 화면 임시 흐름이 판 고르기를 data/versions.py의 select_version()으로 쓰게 바꿈(임시 판 고르기 삭제). 직접 입력한 상품명도 같은 규칙으로 담보 기본값을 채움 | (main 직접 반영) |
 | 2026-10-23 | PR #9(신예림)에서 판 고르기 data/versions.py(select_version)와 테스트 12개만 반영. CONTRACT.md 5장 글은 같은 내용을 더 자세히 적은 PR #8로 대신함 | [#9](https://github.com/JJW000719/LG-CNS-KG-Project-2/pull/9) |
 | 2026-10-23 | 약속 문서 글 수정(칸·코드 변화 없음): 5장 판 고르기 순서와 1~3세대 임시 규칙(Q30), 4.8 표 7/1 이후 비급여(5세대 비중증, Q14)·모름(Q24) 줄, 이력 모를 때 되묻기(Q27), 10장 결정 표시. AGENTS.md 발표일 11/2 | [#8](https://github.com/JJW000719/LG-CNS-KG-Project-2/pull/8) |

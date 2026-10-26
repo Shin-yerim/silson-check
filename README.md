@@ -21,6 +21,7 @@ python schemas.py      # "문제 없음"이 나오면 준비 끝
 ## 변경 이력
 | 날짜 | 내용 | PR |
 |---|---|---|
+| 2026-10-26 | 금융위 5세대 실손 출시 Q&A(FSC_GEN5_QA_2605)를 문서 목록에 더하고(notice, 적용 2026-07-01) 질문 하나에 한 조각으로 잘라 chunks.jsonl에 16조각(15문항 + 참고 상자)을 더함(562 → 578). 좌우 2쪽 PDF는 좌우를 나눠 읽음. 테스트 data/test_fsc_qa.py, 대조표 check_chunks.py --doc | (PR 번호) |
 | 2026-10-23 | 답변 흐름: 실손이 아닌 보험상품 질문(운전자·자동차·암·종신보험, 벌금·교통사고처리지원금·진단금 등)은 실손 맥락(실손·의료비·치료 말)이 없을 때만 판 고르기·계산·검색·LLM 없이 out_of_scope + OOS_TOPIC으로 답함(정답 Q28). Q17 테스트는 정답 파일 대신 질환 칸을 비운 합성 입력으로 확인 전/확인 후를 나눠 검증 | [#22](https://github.com/JJW000719/LG-CNS-KG-Project-2/pull/22) |
 | 2026-10-23 | 화면: '치료 목적' 칸(질환·통증 치료 / 단순 피로 해소) 추가, 단순 피로는 질환 목록에서 뺌. 질문에 피로 신호가 있으면(retrieval fatigue_signal) 치료 목적을 묻고, '예'일 때만 disease=simple_fatigue와 filled_from_text=['visit.disease']를 채움 | (main 직접 반영) |
 | 2026-10-23 | data/raw/외부기준/에 금융위 5세대 실손 출시 Q&A PDF(2026-05-06, 원본 그대로) 추가, data/raw/README.txt와 외부기준 메타데이터에 한 줄. CONTRACT 10장 4번 '채택 전' → 팀 채택. 문서 목록·조각은 데이터 담당 | (main 직접 반영) |

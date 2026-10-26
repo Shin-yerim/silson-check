@@ -2,8 +2,10 @@
 
     python data/check_chunks.py                       약속 모양·쪽 빠짐·id 규칙·문서 목록과의 일치·시행일 필터를 본다
     python data/check_chunks.py --compare 10          무작위 10쪽을 원문(pdftotext)과 조각으로 나란히 써 둔다
+    python data/check_chunks.py --doc FSC_GEN5_QA_2605   한 문서의 조각을 PDF 쪽·인쇄 쪽과 함께 모두 써 둔다
 
---compare는 data/processed/compare_pages.md를 만든다. 사람이 열어 원문과 같은지 눈으로 대조한다.
+--compare는 data/processed/compare_pages.md, --doc은 data/processed/{doc_id}_compare.md를 만든다.
+사람이 PDF를 옆에 띄우고 원문과 같은지 눈으로 대조한다.
 """
 
 import argparse
@@ -91,11 +93,27 @@ def compare(chunks: list[Chunk], n: int, seed: int, out: Path):
     print(f"→ {out}")
 
 
+def compare_doc(chunks: list[Chunk], doc_id: str, out: Path):
+    doc = next(d for d in load_documents() if d.doc_id == doc_id)
+    mine = [c for c in chunks if c.doc_id == doc_id]
+    lines = [f"# {doc.title} 원문 대조 ({doc_id}, 조각 {len(mine)}개)", "",
+             f"PDF: `{doc.file}`. PDF 한 쪽에 원문 두 쪽이 좌우로 있으면 왼쪽이 앞(홀수) 인쇄 쪽이에요.",
+             "조각마다 PDF의 같은 곳과 비교해, 빠진 문장·좌우가 섞인 곳·틀린 번호를 적어요.", ""]
+    for c in mine:
+        pdf_pages = f"{c.page_pdf}" + (f"~{c.page_pdf_end}" if c.page_pdf_end else "")
+        lines += [f"## {c.article} · PDF {pdf_pages}쪽 · 인쇄 {c.page_printed}쪽", "",
+                  f"`{c.chunk_id}` · {c.section} · {c.chunk_type} · 적용 {c.effective_from}", "",
+                  "```text", c.text, "```", "", "- [ ] 원문과 같음 / 문제:", ""]
+    out.write_text("\n".join(lines), encoding="utf-8")
+    print(f"→ {out}")
+
+
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("--path", default=str(OUT_PATH))
     ap.add_argument("--compare", type=int, default=0, help="무작위로 뽑아 대조할 쪽 수")
     ap.add_argument("--seed", type=int, default=42)
+    ap.add_argument("--doc", help="이 문서의 조각을 모두 대조표로 써 둔다. 예: FSC_GEN5_QA_2605")
     args = ap.parse_args()
     chunks = read_jsonl(args.path, Chunk)
     n_policy = sum(c.layer == "policy" for c in chunks)
@@ -105,4 +123,6 @@ if __name__ == "__main__":
         print("문제:", p)
     if args.compare:
         compare(chunks, args.compare, args.seed, ROOT / "data/processed/compare_pages.md")
+    if args.doc:
+        compare_doc(chunks, args.doc, ROOT / f"data/processed/{args.doc}_compare.md")
     sys.exit(1 if problems else 0)

@@ -13,15 +13,26 @@ python schemas.py      # "문제 없음"이 나오면 준비 끝
 
 ## 주요 문서
 - [데이터 형식 약속](CONTRACT.md): 정본은 [schemas.py](schemas.py)예요. `python schemas.py`로 자체 점검해요.
-- [워크플로·역할 분담](docs/silson-check-workflow.html): 내려받아 브라우저로 열어요.
+- 지금 계획·흐름·담당: [AGENTS.md](AGENTS.md)의 '지금 계획'과 '폴더와 담당'을 봐요.
 - [에이전트 공용 안내](AGENTS.md): Claude Code·Codex·Copilot 에이전트가 읽는 팀 규칙이에요.
-- 문서 목록·판 목록: 정본은 `data/processed/documents.json`·`policy_versions.json`이에요(`eval/gold/team_*_v0.json`은 정답지를 만들 때 함께 써지는 사본).
+- 문서 목록·판 목록: `data/processed/documents.json`·`policy_versions.json` 한 곳에만 있어요(정답지 빌드도 이 파일을 읽어요).
 - [팀 정답 30문항 검수표](eval/gold/gold_team_v0_검수표.md): 정답은 [gold_team_v0.jsonl](eval/gold/gold_team_v0.jsonl)이고 `python eval/gold/build_gold_team_v0.py`로 다시 만들어요. 팀 드라이브 자료만으로 만들었어요. 개인 작업용 정답은 `eval/gold/local/`에 두고 올리지 않아요.
 
 ## 변경 이력
 | 날짜 | 내용 | PR |
 |---|---|---|
 | 2026-10-26 | 금융위 5세대 실손 출시 Q&A(FSC_GEN5_QA_2605)를 문서 목록에 더하고(notice, 적용 2026-07-01) 질문 하나에 한 조각으로 잘라 chunks.jsonl에 16조각(15문항 + 참고 상자)을 더함(562 → 578). 좌우 2쪽 PDF는 좌우를 나눠 읽음. 테스트 data/test_fsc_qa.py, 대조표 check_chunks.py --doc | (PR 번호) |
+| 2026-10-26 | 10/22 계획 페이지 docs/silson-check-workflow.html 삭제(Baseline·실험 계획, 지금 내용은 AGENTS.md·CONTRACT.md에 있음). AGENTS.md·README의 링크 정리 | (main 직접 반영) |
+| 2026-10-26 | AGENTS.md를 지금 계획에 맞춤: '지금 계획'(최종 구현만, 화면→answer() 흐름, 확인 기준) 추가, 워크플로 페이지 대신 README를 읽게, 담당에 사람 이름·화면·연결, PR 확인과 main 합치기, 테스트·화면 실행 명령 | [#27](https://github.com/JJW000719/LG-CNS-KG-Project-2/pull/27) |
+| 2026-10-26 | 정답 폴더의 문서·판 목록 사본(eval/gold/team_documents_v0.json·team_policy_versions_v0.json)을 지우고, 정답지 빌드가 data/processed/의 정본을 읽게 바꿈. 정답 30문항 내용은 그대로 | (main 직접 반영) |
+| 2026-10-26 | 정답 빌드 스크립트·검수표의 '금융위 5세대 Q&A는 쓰지 않음' 문장을 10/23 채택(PR #25)에 맞게 고침. 정답 내용은 그대로 | (main 직접 반영) |
+| 2026-10-26 | 계산: 7/1 이후 5세대 급여(관리급여) 도수치료를 금융위 5세대 Q&A 6번대로 '급여 통원'(NCALC_BENEFIT_OUTPATIENT + DOSU_MANAGED_BENEFIT, 금액은 계산 안 함)으로. 규칙표 줄 FSC_G5_MANAGED_BENEFIT(근거 Q&A PDF 4쪽)과 규칙 종류 covered_as_benefit 추가, 기준·안내 줄도 doc_ids에 판을 적으면 그 판에만 걸림. 4세대는 보험사 확인 그대로(정답 Q12). 화면에 보이는 사유·주의 문장에서 '(금융위 Q&A 2번)'·'(팀 README 주의 3)'·'(선택 확장)' 같은 근거 메모를 빼고, 5세대 급여 보상 문장에 '통원은 본인부담금의 95% 부담'을 넣음. 규칙 테스트를 정답 Q25 새 입력(치료=도수)에 맞추고 Q25를 정답 인수 테스트에 넣음 | [#25](https://github.com/JJW000719/LG-CNS-KG-Project-2/pull/25) |
+| 2026-10-26 | 규칙 테스트: 정답 Q25 입력에 치료=도수가 들어가(937b7d4) main에서 실패하던 test_version_unknown_does_not_ask_what_may_not_matter를 고침. '치료 모름'은 Q25에서 치료를 지워 테스트 안에서 만들고, Q25는 그대로 계산해 진료일·이력 되묻기를 확인. Q25를 정답 인수 테스트에 넣음. 계산 코드는 그대로 | [#26](https://github.com/JJW000719/LG-CNS-KG-Project-2/pull/26) |
+| 2026-10-26 | 답변 흐름 최종 점검(실제 OpenAI 30문항·Streamlit AppTest): ①은 약관 조각만, ②는 공개 기준 조각만 인용(LLM이 ①의 근거 번호에 금감원 기준·분쟁 사례를 넣어 ① 인용에 남던 것, 실제 Q11·Q16), 복지부 관리급여 횟수 현황 기간 이름을 계산이 준 날짜로(PR #23의 2026년 7/1~12/31과 맞춤) | [#24](https://github.com/JJW000719/LG-CNS-KG-Project-2/pull/24) |
+| 2026-10-26 | 정답 Q25 입력에 치료=도수(문장에서 확인, filled_from_text)를 넣음(PR #23 제안). 화면 임시 흐름도 증권이 없을 때 계산이 모은 되묻기(통원/입원·치료·진료일·이력)를 함께 보여 줌 | (main 직접 반영) |
+| 2026-10-26 | **약속 v0.5**: ExtractedInput에 질병 코드 disease(입력 정리가 단순 피로 등을 코드로 뽑는 칸). 주제 밖 질문은 #22의 키워드 판정(answer()가 질문 문장으로 OOS_TOPIC)을 현재 결정으로 적음(LLM 표시+사람 확인은 대안). 횟수 현황은 기간 코드로 답변 층을 나눔(약관 보험연도 ① · 금감원·복지부 ②, #19 구현에 맞춤). CONTRACT 10장 16·20번 정정(화면 치료 목적 칸 반영), 22번 추가 | [#21](https://github.com/JJW000719/LG-CNS-KG-Project-2/pull/21) |
+| 2026-10-26 | 규칙·계산: 복지부 관리급여 도수 연간 횟수 현황(fiscal_year, 2026년은 7/1~12/31, 급여 도수만)을 CalcResult.counters로 냄(정답 Q24 ②층에 '이번 치료 전 15회 / 연 15회', DOSU_MANAGED_LIMIT 판정은 그대로). 증권이 없으면 판과 무관한 되묻기(입원/통원·치료·시행일 걸린 치료의 진료일·횟수 세는 치료의 이력)를 ASK_CERTIFICATE와 함께 돌려줌(정답 Q25, 정답 입력에 치료 코드 넣기는 평가 담당에 제안). 테스트 54개 | [#23](https://github.com/JJW000719/LG-CNS-KG-Project-2/pull/23) |
+| 2026-10-23 | 금감원 체외충격파 기준 조각 article을 원문 이름까지 붙여(3. ㈎ 치료대상(적응증)·3. ㈏ 치료횟수·방법·3. ㈐ 치료 금지대상(금기증)) 규칙표 근거 이름과 통일. 조각 3개의 article만 바뀜 | [#20](https://github.com/JJW000719/LG-CNS-KG-Project-2/pull/20) |
 | 2026-10-23 | 답변 흐름: 실손이 아닌 보험상품 질문(운전자·자동차·암·종신보험, 벌금·교통사고처리지원금·진단금 등)은 실손 맥락(실손·의료비·치료 말)이 없을 때만 판 고르기·계산·검색·LLM 없이 out_of_scope + OOS_TOPIC으로 답함(정답 Q28). Q17 테스트는 정답 파일 대신 질환 칸을 비운 합성 입력으로 확인 전/확인 후를 나눠 검증 | [#22](https://github.com/JJW000719/LG-CNS-KG-Project-2/pull/22) |
 | 2026-10-23 | 화면: '치료 목적' 칸(질환·통증 치료 / 단순 피로 해소) 추가, 단순 피로는 질환 목록에서 뺌. 질문에 피로 신호가 있으면(retrieval fatigue_signal) 치료 목적을 묻고, '예'일 때만 disease=simple_fatigue와 filled_from_text=['visit.disease']를 채움 | (main 직접 반영) |
 | 2026-10-23 | data/raw/외부기준/에 금융위 5세대 실손 출시 Q&A PDF(2026-05-06, 원본 그대로) 추가, data/raw/README.txt와 외부기준 메타데이터에 한 줄. CONTRACT 10장 4번 '채택 전' → 팀 채택. 문서 목록·조각은 데이터 담당 | (main 직접 반영) |

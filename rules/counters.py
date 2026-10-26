@@ -166,13 +166,16 @@ def count_fss_eswt(standards: list[RuleRow], ci: CalcInput, group: str) -> tuple
     return counters, list(dict.fromkeys(warnings))
 
 
-def managed_dosu_over_annual(standards: list[RuleRow], ci: CalcInput, group: str) -> bool:
-    """관리급여(급여) 도수치료 이력이 복지부 연간 횟수(회계연도, 시행일 이후) 이상인지(4.8 '7/1 이후 · 모름', 정답 Q24)."""
+def count_managed_dosu(standards: list[RuleRow], ci: CalcInput, group: str) -> CounterStatus | None:
+    """관리급여(급여) 도수치료 이력을 복지부 연간 횟수(fiscal_year)로 센 현황(4.8 '7/1 이후 · 모름', 정답 Q24).
+    이력을 모르거나 이전 치료가 없으면(None·[]) 내지 않는다(DOSU_MANAGED_LIMIT 판정과 같은 조건).
+    기간은 1/1과 시행일 중 늦은 날부터 12/31까지(2026년은 7/1~12/31). 이번 진료 전의 급여 도수만 센다."""
     row = next((r for r in standards if r.counter_group == group and r.param == "annual_count"), None)
     if row is None or not ci.history:
-        return False
+        return None
     v = ci.visit
     start = max(date(v.visit_date.year, 1, 1), row.visit_from or date.min)
     n = sum(1 for h in ci.history
             if h.treatment == v.treatment and h.billing_category == "benefit" and start <= h.date < v.visit_date)
-    return n >= row.value
+    return CounterStatus(counter_group=group, period="fiscal_year", period_start=start,
+                         period_end=date(v.visit_date.year, 12, 31), used_count=n, count_limit=row.value)

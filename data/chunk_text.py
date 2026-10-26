@@ -59,6 +59,16 @@ FSS_STANDARD = [
     Rule(r"^아울러", "특수한 사정"),
     Rule(r"^※ 관련 규정", "관련 규정", 1, last=True),
 ]
+# 금감원 체외충격파 기준은 3. 첫 문장이 ㈎·㈏·㈐에 이름을 붙여 둔다('㈏치료횟수·방법'). 그 이름까지 표시해
+# 규칙표 근거(evidence_article '3. ㈏ 치료횟수·방법')와 같은 조항이 같은 이름으로 인용되게 한다.
+ESWT_ITEMS = {"㈎": "치료대상(적응증)", "㈏": "치료횟수·방법", "㈐": "치료 금지대상(금기증)"}
+FSS_ESWT_STANDARD = [
+    Rule(r"^분쟁 개요$", "분쟁 개요", 1),
+    Rule(r"^(\d)\.\s*(.+)$", "{1}. {2}", 1, prefix="{1}."),
+    *[Rule(f"^({mark})", f"{{1}} {name}") for mark, name in ESWT_ITEMS.items()],
+    Rule(r"^아울러", "특수한 사정"),
+    Rule(r"^※ 관련 규정", "관련 규정", 1, last=True),
+]
 FSS_PR = [
     Rule(r"^(Ⅰ|Ⅱ|Ⅲ)\.\s*(.+)$", "{1}. {2}", 1, prefix=""),
     Rule(r"^◈\s*\(기본방향\)", "기본방향"),
@@ -72,7 +82,7 @@ FSS_CASE = [Rule(r"^▣\s*(.+)$", "{1}")]
 # 문서 id 앞부분 → (자르는 규칙, 조각 종류, 문단을 길이로 묶을지, 상위 제목 없이 쓸 기본 표시)
 STYLES = {
     "FSS_ESWT_PR_": (FSS_PR, "text", False, None),
-    "FSS_ESWT_": (FSS_STANDARD, "text", False, None),
+    "FSS_ESWT_": (FSS_ESWT_STANDARD, "text", False, None),
     "FSS_MANUAL_": (FSS_STANDARD, "text", False, None),
     "MOHW_MANUAL_QA_": (MOHW_QA, "qa", False, None),
     "MOHW_MANUAL_PR_": (MOHW_PR, "text", True, "본문"),

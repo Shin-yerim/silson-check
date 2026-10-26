@@ -4,7 +4,7 @@
 
 ## 프로젝트
 
-- **실손Check:** KB손해보험 실손 약관과 금감원·복지부 기준을 근거로, 통원 치료의 예상 보험금과 주의점을 근거 쪽과 함께 알려 주는 RAG 서비스예요. 근거 자료는 `data/raw/`(팀 드라이브 `rag_4팀_데이터` 구조 그대로)에 있는 것만 써요. 금융위 5세대 Q&A는 팀 자료에 없어 채택 전이에요(`CONTRACT.md` 10장 4번).
+- **실손Check:** KB손해보험 실손 약관과 금감원·복지부 기준을 근거로, 통원 치료의 예상 보험금과 주의점을 근거 쪽과 함께 알려 주는 RAG 서비스예요. 근거 자료는 `data/raw/`(팀 드라이브 `rag_4팀_데이터` 구조 그대로)에 있는 것만 써요. 금융위 5세대 Q&A는 5세대에만 근거로 써요(`CONTRACT.md` 10장 4번).
   - 약관: 4세대 24.01·26.02판, 5세대 26.07판
   - LG CNS KG 과정 2차 미니프로젝트, 4명, 발표 2026-11-02(월)
 - **답변은 3층이에요.**
@@ -12,21 +12,29 @@
   - ② 공개 기준상 주의점
   - ③ 확인할 수 없는 것
 
+## 지금 계획 (10/26)
+
+- **목표는 최종 구현 하나가 화면에서 끝까지 도는 것이에요.** Baseline·실험 비교·지표(Hit@5·MRR 등)는 하지 않기로 했어요. 저장소에 남은 `answer_baseline0()`·`ExperimentConfig` 같은 실험용 코드는 지우지 않지만 새로 늘리지 않아요.
+- **흐름:** 화면(`app/app.py`) → `UserInput` → `retrieval/pipeline.py`의 `answer()` → 주제 밖 판정 → 판 고르기(`data/versions.py`) → 계산(`rules/calc.py`) → 검색 → LLM이 3층 문장 → 화면
+  - 증권 PDF는 `data/certificate.py`가 읽어요.
+  - 검색·LLM을 끄거나 계산이 `CalcNotSupported`로 멈추면 화면은 `app/demo_answer.py`(계산만, LLM 없음)로 답해요.
+- **확인 기준:** 팀 정답 30문항이 화면 흐름에서 정답과 맞는지 봐요. 실제 OpenAI로 30문항을 돌리는 건 비용이 들어 사람에게 먼저 물어요.
+
 ## 먼저 읽을 것
 
 1. `CONTRACT.md` 0장·2장: 데이터 형식 약속이에요. 기록 모양의 정본은 `schemas.py`예요.
-2. `docs/silson-check-workflow.html`: 질문 흐름, 역할, 일정이에요.
+2. `README.md`: 설치·실행 방법과 변경 이력이에요. 최근 무엇이 바뀌었는지는 변경 이력 맨 위 줄부터 봐요.
 3. `eval/gold/gold_team_v0_검수표.md`: 팀 정답 30문항이에요. 정답 JSONL은 손으로 고치지 않고 `eval/gold/build_gold_team_v0.py`를 고쳐 다시 만들어요. `eval/gold/local/`은 개인 작업용이라 커밋하지 않아요.
 4. 이어서 하는 작업이면 관련 PR 본문(`gh pr view <번호>`): 지난 작업의 이유와 확인 방법이 있어요.
 
 ## 폴더와 담당
 
-| 폴더 | 담당 |
-|---|---|
-| `data/` | 데이터·증권 (추출, 청킹, 판 목록, 증권 읽기) |
-| `retrieval/` | 검색·답변 (색인, 검색, 답변, 전체 흐름) |
-| `rules/` | 규칙·계산 (규칙표, 계산 함수) |
-| `eval/` · `app/` | 평가·화면 (정답, 채점, 실험 기록, Streamlit) |
+| 폴더 | 담당 | 사람 |
+|---|---|---|
+| `data/` | 데이터·증권 (추출, 청킹, 문서·판 목록, 별칭, 증권 읽기) | 신예림 |
+| `retrieval/` | 검색·답변 (색인, 검색, `answer()`, 프롬프트) | 최윤지 |
+| `rules/` | 규칙·계산 (규칙표, 계산 함수, 횟수 세기) | 정재우 |
+| `eval/` · `app/` | 화면·연결 (팀 정답, Streamlit 화면, PR 확인과 main 합치기) | 이윤지 |
 
 남의 폴더나 공용 파일(`CONTRACT.md`, `schemas.py`, `requirements.txt`, 이 파일)을 고칠 때는 먼저 사람에게 알려요.
 
@@ -46,8 +54,8 @@
    - 실험 기록에는 합성 입력만 남겨요.
    - `.env`와 API 키는 커밋하지 않아요.
 5. **LLM 호출은 비용이 들어요.**
-   - 실험 전에 호출 수(문항 × 설정)를 세고 사람에게 확인받아요.
-   - 검색 지표(Hit@5·MRR)는 LLM 없이 재요.
+   - 테스트는 가짜 LLM·가짜 임베딩으로 돌려요.
+   - 실제 OpenAI를 부르는 실행(30문항 전체 답변 등)은 호출 수를 세고 사람에게 확인받아요.
 6. **모르는 칸은 짐작해 채우지 않고 되묻기 코드로 돌려줘요.**
 7. **프롬프트에 개수를 강제하지 않아요.** "정확히 3개" 같은 지시는 없는 내용을 지어내게 만들어요.
 
@@ -55,10 +63,12 @@
 
 - **브랜치와 커밋**
   - 브랜치 이름은 `역할/할일`이에요. 예: `rules/3nb-calc`
-  - 커밋 메시지는 `[역할] 무엇을 했는지`예요. main에 직접 커밋하지 않아요.
-- **PR 본문:** 무엇을, 왜, 어떻게 확인했는지 적어요. 다음 사람의 에이전트가 이 기록을 읽고 이어 가요.
+  - 커밋 메시지는 `[역할] 무엇을 했는지`예요.
+- **PR과 main:** 팀원은 브랜치로 PR을 올리고 main에 직접 커밋하지 않아요. 화면·연결 담당이 PR을 확인해 main에 합쳐요. 화면·연결 담당은 자기 폴더(`app/`·`eval/`) 작업과 합칠 때 생긴 README 충돌 정리를 main에 바로 올려요.
+- **PR 본문:** 무엇을, 왜, 어떻게 확인했는지 적어요. 다른 담당이 할 일이 생기면 "○○ 담당께"로 따로 적어요. 다음 사람의 에이전트가 이 기록을 읽고 이어 가요.
 - **PR 전 점검**
   - `python schemas.py`가 통과해야 해요.
+  - 아래 테스트가 모두 통과해야 해요. 다른 PR이 먼저 합쳐지면 충돌 없이도 테스트가 깨질 수 있어서, 최신 main을 합친 뒤 한 번 더 돌려요.
   - 코드표나 규칙표 예시를 바꿨으면 `python schemas.py --sync-contract`를 먼저 돌려요.
 - **README 변경 이력:** PR마다 한 줄씩, 그 PR 안에서 함께 고쳐요. 최신 줄이 맨 위예요.
 
@@ -70,6 +80,8 @@ python schemas.py --codebook               # 코드표
 python schemas.py --json-schema AnswerDraft  # LLM 구조화 출력 스키마 (ExtractedInput·ExtractedNumbers도 같은 방법)
 python schemas.py --sync-contract           # 코드표·규칙표 예시를 바꿨을 때 CONTRACT.md 다시 채우기
 python eval/gold/build_gold_team_v0.py      # 팀 정답 다시 만들기(검증 포함)
+python -m unittest rules.test_calc data.test_versions data.test_certificate data.test_aliases retrieval.test_pipeline retrieval.test_search
+streamlit run app/app.py                    # 화면 (검색·LLM 답변은 .env의 OPENAI_API_KEY 필요)
 gh pr view <번호>                           # 지난 작업의 이유와 확인 방법
 ```
 

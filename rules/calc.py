@@ -2,7 +2,8 @@
 
 흐름에서의 자리: 판 고르기(VersionPick) → build_calc_input()이 CalcInput을 만듦 → **calculate()** → 검색·답변이 CalcResult를 답변 ①층에 옮김.
 calculate() 안의 순서(위에서 결과가 정해지면 바로 돌려준다):
-  1. 입력 조건: 입원 → OOS_INPATIENT, 판·세대 모름 → ASK_CERTIFICATE, 입원/통원 모름 → ASK_VISIT_TYPE, 치료 모름 → ASK_TREATMENT
+  1. 입력 조건: 입원 → OOS_INPATIENT, 판·세대 모름 → ASK_CERTIFICATE(+ 판과 무관한 입원/통원·치료·진료일·이력 되묻기),
+     입원/통원 모름 → ASK_VISIT_TYPE, 치료 모름 → ASK_TREATMENT
   2. 같은 날 치료나 영수증 칸이 다른 항목 → CalcNotSupported
   3. 기준·안내 줄(금감원·복지부)로 주의 코드 붙이기. 진료일을 몰라 시행일 전후를 못 가르면 ASK_VISIT_DATE
   4. 7/1 이후 도수치료면 영수증 칸으로 결과 확정(CONTRACT 4.8 표)
@@ -25,7 +26,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from schemas import CalcInput, CalcResult, Evidence, RuleRow, ratio_amount  # noqa: E402
-from rules.counters import count_fss_eswt, count_policy, managed_dosu_over_annual  # noqa: E402
+from rules.counters import count_fss_eswt, count_managed_dosu, count_policy  # noqa: E402
 
 
 class CalcNotSupported(NotImplementedError):
@@ -52,6 +53,9 @@ STANDARD_WARNINGS = {"FSS_ESWT": "FSS_ESWT_APPLIES"}
 # 관리급여 도수치료 묶음(복지부). 이 줄들이 걸리는 진료일(7/1 이후, 시행일은 규칙표 visit_from)이면 영수증 칸으로 나눈다(CONTRACT 4.8 표).
 MANAGED_DOSU_GROUP = "MOHW_DOSU"
 
+# 관리급여 본인부담금을 실손에서 급여로 보상한다는 줄(금융위 5세대 Q&A 6번). 규칙표 doc_ids에 적은 판(5세대)에만 걸린다.
+MANAGED_BENEFIT_PARAM = "covered_as_benefit"
+
 # (세대, 중증 여부, 원인) → 비급여 통원 담보. 5세대 비중증은 특약2. 정답 문항을 하나씩 통과시키며 칸을 늘린다.
 NONBENEFIT_COVERAGE = {
     (4, None, "disease"): "disease_nonbenefit",
@@ -74,6 +78,23 @@ DEDUCTIBLE_PARAMS = ("deductible_fixed_krw", "deductible_ratio")
 
 # 통원 한도 규칙 종류. 값이 SUM_INSURED면 증권 담보의 통원 가입금액(outpatient_cap_krw)을 쓴다.
 CAP_PARAMS = ("cap_per_day_krw", "cap_per_visit_krw")
+
+
+def _version_free_asks(ci: CalcInput, rules: list[RuleRow]) -> list[str]:
+    """판을 몰라도 정할 수 있는 되묻기. 증권이 없을 때 ASK_CERTIFICATE와 함께 돌려준다(정답 Q25, 되묻기 모으기 10/23 결정).
+    판에 따라 필요 없을 수도 있는 영수증 칸·비용 등은 증권을 받은 뒤 뒤 단계가 묻는다.
+    - 진료일: 시행일이 있는 줄(7/1 관리급여 도수·금감원 체외충격파)이 걸리는 치료면
+    - 이력: 어느 지원 판에서든 3대비급여로 횟수를 세는 치료면(관리급여 도수·금감원 체외충격파도 여기 든다).
+      일반 통원은 이력을 몰라도 계산한다(10장 19번)."""
+    v = ci.visit
+    treatments = {it.treatment for it in v.all_items()}
+    asks = (["ASK_VISIT_TYPE"] if v.visit_type is None else []) + (["ASK_TREATMENT"] if None in treatments else [])
+    known = treatments - {None}
+    if v.visit_date is None and any((r.visit_from or r.visit_to) and _applies(r, t, None) for r in rules for t in known):
+        asks.append("ASK_VISIT_DATE")
+    if ci.history is None and known & set().union(*(t for _, t in THREE_NONBENEFIT.values())):
+        asks.append("ASK_HISTORY")
+    return asks
 
 
 def _pick_coverage(ci: CalcInput) -> tuple[str | None, list[str]]:
@@ -123,9 +144,14 @@ def _rows_for(rules: list[RuleRow], ci: CalcInput, coverage: str) -> dict[str, R
 
 
 def _standard_rows(rules: list[RuleRow], ci: CalcInput) -> list[RuleRow]:
-    """판과 상관없이 진료일·치료만으로 걸리는 기준·안내 줄(금감원 체외충격파 기준, 복지부 관리급여 도수치료 등)."""
+    """진료일·치료로 걸리는 기준·안내 줄(금감원 체외충격파 기준, 복지부 관리급여 도수치료 등).
+    - doc_ids에 약관 판을 적은 줄은 그 판에만 건다(금융위 5세대 Q&A는 5세대 설명 자료라 4세대에는 걸지 않음).
+    - 급여 보상 줄은 영수증 급여 칸일 때만 건다. 비급여 0원 결과의 근거에 붙으면 보상된다고 읽힐 수 있다."""
     v = ci.visit
-    return [r for r in rules if r.layer != "policy" and _applies(r, v.treatment, v.visit_date)]
+    versions = {d for r in rules if r.layer == "policy" for d in r.doc_ids}
+    return [r for r in rules if r.layer != "policy" and _applies(r, v.treatment, v.visit_date)
+            and (ci.doc_id in r.doc_ids or not versions & set(r.doc_ids))
+            and (r.param != MANAGED_BENEFIT_PARAM or v.billing_category == "benefit")]
 
 
 def _coverage_item(ci: CalcInput, coverage: str):
@@ -179,14 +205,20 @@ def _managed_dosu(ci: CalcInput, standards: list[RuleRow], warnings: list[str]) 
         return _result(ci, standards, amount_status="not_covered", reason="NC_PERSONAL_NONBENEFIT",
                        warnings=warnings + ["DOSU_PERSONAL_NONBENEFIT"])
     if v.billing_category == "benefit":
-        # 팀 자료에 관리급여의 실손 처리 공식 문장이 없어 금액을 내지 않는다(팀 README 주의 3, CONTRACT 10장 4번).
+        # 이 판에 급여 보상 줄이 있으면(5세대) 급여 통원으로 안내하고, 없으면(4세대) 약관에 관리급여의 실손 처리 문장이 없어
+        # 보험사 확인을 안내한다. 어느 쪽이든 금액은 내지 않는다(CONTRACT 10장 4번).
+        if any(r.param == MANAGED_BENEFIT_PARAM and r.value for r in standards):
+            return _result(ci, standards, amount_status="not_calculated", reason="NCALC_BENEFIT_OUTPATIENT",
+                           warnings=warnings + ["DOSU_MANAGED_BENEFIT", "DOSU_MANAGED_LIMIT"])
         return _result(ci, standards, amount_status="not_calculated", reason="NCALC_MANAGED_UNCONFIRMED",
                        warnings=warnings + ["MANAGED_UNCONFIRMED", "DOSU_MANAGED_LIMIT"])
     # 영수증 칸을 모르면 급여·비급여 어느 쪽인지 짐작하지 않고 되묻는다. 급여 이력이 복지부 연간 횟수 이상이면
-    # 급여라도 병원이 청구할 수 없는 회차라 주의를 함께 붙인다(4.8 표 '7/1 이후 · 모름', 정답 Q24).
-    if managed_dosu_over_annual(standards, ci, MANAGED_DOSU_GROUP):
+    # 급여라도 병원이 청구할 수 없는 회차라 주의를 함께 붙인다(4.8 표 '7/1 이후 · 모름', 정답 Q24). 센 횟수는 ②층 현황으로 낸다.
+    counter = count_managed_dosu(standards, ci, MANAGED_DOSU_GROUP)
+    if counter and counter.used_count >= counter.count_limit:
         warnings = warnings + ["DOSU_MANAGED_LIMIT"]
-    return _result(ci, standards, amount_status="needs_input", ask_back=["ASK_BILLING_CATEGORY"], warnings=warnings)
+    return _result(ci, standards, amount_status="needs_input", ask_back=["ASK_BILLING_CATEGORY"], warnings=warnings,
+                   counters=[counter] if counter else [])
 
 
 def calculate(calc_input: CalcInput, rules: list[RuleRow]) -> CalcResult:
@@ -203,7 +235,7 @@ def calculate(calc_input: CalcInput, rules: list[RuleRow]) -> CalcResult:
     if v.visit_type == "inpatient":
         return CalcResult(amount_status="out_of_scope", reason="OOS_INPATIENT")
     if ci.doc_id is None or ci.generation is None:
-        return CalcResult(amount_status="needs_input", ask_back=["ASK_CERTIFICATE"])
+        return CalcResult(amount_status="needs_input", ask_back=["ASK_CERTIFICATE"] + _version_free_asks(ci, rules))
     if v.visit_type is None:
         return CalcResult(amount_status="needs_input", ask_back=["ASK_VISIT_TYPE"])
     # 치료를 모르면 담보·7/1 분기·금감원 기준을 하나도 정할 수 없다(일반 통원으로 짐작하지 않는다).

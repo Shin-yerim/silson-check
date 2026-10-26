@@ -416,6 +416,27 @@ class FormulaTextTest(unittest.TestCase):
         got = P._dedupe([ev, ch, ch2])
         self.assertEqual([c.chunk_id for c in got], ["KB_4G_2602-p079-02"])
 
+    def test_layer_cites_only_its_own_documents(self):
+        """최종 30문항 실제 출력(Q11·Q16): LLM이 ①의 근거 번호에 금감원 기준·분쟁 사례를 넣었다. ①은 약관만, ②는 공개 기준만."""
+        chunks = {c.chunk_id: c for c in S.load_chunks()}
+        r = [RetrievedChunk(rank=1, chunk_id="KB_4G_2602-p079-02", doc_id="KB_4G_2602", layer="policy", page_pdf=79),
+             RetrievedChunk(rank=2, chunk_id="FSS_ESWT_2607-p001-06", doc_id="FSS_ESWT_2607", layer="fss_standard",
+                            page_pdf=1)]
+        draft = AnswerDraft(amount_status="computed", amount_krw=1, layers=[
+            DraftLayer(layer="policy_amount", text="3대비급여 표가 근거예요 [1], [2].", source_ids=[1, 2]),
+            DraftLayer(layer="public_caution", text="부위당 횟수를 함께 봐요 [1], [2].", source_ids=[1, 2])])
+        calc = self.calc_of("Q07")
+        scope = P.SearchScope(reference_date=None, doc_id="KB_4G_2602", layers=["policy", "fss_standard"],
+                              doc_ids_searched=["KB_4G_2602", "FSS_ESWT_2607"], top_k=5, retrieved=r)
+        layers, _ = P.assemble_layers(draft, calc, r, chunks, scope, set())
+        policy, public, _ = layers
+        self.assertTrue(policy.citations)
+        self.assertTrue(all(c.layer == "policy" for c in policy.citations))
+        self.assertNotIn("체외충격파 치료 관련", policy.text)          # ①의 [2](금감원) 표기도 지움
+        self.assertTrue(public.citations)
+        self.assertTrue(all(c.layer != "policy" for c in public.citations))
+        self.assertNotIn("[약관", public.text)                          # ②의 [1](약관) 표기도 지움
+
     def test_txt_document_keeps_each_article(self):
         """쪽이 없는 txt 문서는 조각이 모두 page_pdf=1이라, 쪽으로 합치면 Q11·Q14 인용 중 하나가 빠졌다.
         (로컬 커밋 5552d5b의 수정이 main에 빠져 있었다. 실제 출력 Q06·Q09에서 '분쟁 개요'·'3. ㈏' 중 하나만 남음)"""
@@ -578,6 +599,18 @@ class CounterTextTest(unittest.TestCase):
         self.assertIn("이번 치료 전 6회 / 연 12회.", public)
         self.assertIn(P.FSS_NOT_POLICY, public)  # 기준은 약관상 지급 거절 조건이 아님
         self.assertEqual((c.amount_status, c.amount_krw), ("computed", 70000))
+
+    def test_managed_dosu_fiscal_counter_in_layer2(self):
+        """PR #23 모양: 복지부 관리급여 도수 연간 횟수(fiscal_year)는 ②. 2026년은 시행일 7/1부터라 '1/1~12/31'을 적지 않는다."""
+        c = CalcResult(amount_status="needs_input", ask_back=["ASK_BILLING_CATEGORY"], warnings=["DOSU_MANAGED_LIMIT"],
+                       counters=[CounterStatus(counter_group="MOHW_DOSU", period="fiscal_year", period_start=date(2026, 7, 1),
+                                               period_end=date(2026, 12, 31), used_count=15, count_limit=15)])
+        ui = gold_items()["Q24"].input
+        self.assertNotIn("15회", P.amount_text(c, ui))
+        public = P.public_warning_text(c)
+        self.assertIn(P.CODEBOOK_PREFIX + "복지부 관리급여 기준의 연간(2026-07-01~2026-12-31): 이번 치료 전 15회 / 연 15회.", public)
+        self.assertNotIn("1/1~12/31", public)
+        self.assertNotIn(P.FSS_NOT_POLICY, public)
 
     def test_unknown_paid_history(self):
         c = self.q09(used=2, used_amount=None, assumed=2)

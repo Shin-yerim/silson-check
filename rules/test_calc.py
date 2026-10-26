@@ -24,7 +24,7 @@ VERSIONS = ROOT / "data" / "processed" / "policy_versions.json"  # 판 목록 �
 RULES = ROOT / "rules" / "rule_table.csv"
 
 # 계산이 맞춰야 할 정답 문항. 한 문항씩 늘린다.
-GOLD_ITEMS = ["Q01", "Q02", "Q03", "Q07", "Q10", "Q05", "Q11", "Q15", "Q12", "Q16", "Q19", "Q21", "Q23", "Q26", "Q04", "Q13", "Q14", "Q20", "Q06", "Q08", "Q09", "Q22", "Q24", "Q27"]
+GOLD_ITEMS = ["Q01", "Q02", "Q03", "Q07", "Q10", "Q05", "Q11", "Q15", "Q12", "Q16", "Q19", "Q21", "Q23", "Q26", "Q04", "Q13", "Q14", "Q20", "Q06", "Q08", "Q09", "Q22", "Q24", "Q27", "Q25"]
 
 
 def calc_input_from_gold(item: GoldItem, generations: dict[str, int]) -> CalcInput:
@@ -132,6 +132,27 @@ class ManagedDosuBoundaryTest(unittest.TestCase):
         self.assertEqual(r.amount_status, "needs_input")
         self.assertIn("ASK_VISIT_DATE", r.ask_back)
 
+    def test_gen5_benefit_is_benefit_outpatient(self):
+        """5세대 7/1 이후 급여 칸 도수: 금융위 5세대 Q&A 6번대로 급여 통원이고 금액은 계산하지 않는다. 근거는 Q&A PDF 4쪽(10장 4번)."""
+        q14 = calc_input_from_gold(self.gold["Q14"], self.generations)  # 5세대, 8월 도수
+        r = calculate(vary(q14, billing_category="benefit"), self.rules)
+        self.assertEqual((r.amount_status, r.reason), ("not_calculated", "NCALC_BENEFIT_OUTPATIENT"))
+        self.assertLessEqual({"DOSU_MANAGED_BENEFIT", "DOSU_MANAGED_LIMIT"}, set(r.warnings))
+        self.assertNotIn("MANAGED_UNCONFIRMED", r.warnings)
+        self.assertIn(("FSC_GEN5_QA_2605", 4), {(e.doc_id, e.page_pdf) for e in r.evidence})
+
+    def test_gen5_qa_not_used_for_gen4(self):
+        """금융위 5세대 Q&A는 5세대 설명 자료라, 4세대 급여 도수(정답 Q12)는 보험사 확인 그대로이고 근거에도 넣지 않는다."""
+        r = calculate(calc_input_from_gold(self.gold["Q12"], self.generations), self.rules)
+        self.assertEqual(r.reason, "NCALC_MANAGED_UNCONFIRMED")
+        self.assertNotIn("FSC_GEN5_QA_2605", {e.doc_id for e in r.evidence})
+
+    def test_gen5_qa_not_cited_for_nonbenefit(self):
+        """Q&A 6번의 '급여로 보상'은 급여 칸 결과에만 근거로 붙인다. 비급여 0원 결과(정답 Q14)에 붙으면 보상된다고 읽힐 수 있다."""
+        r = calculate(calc_input_from_gold(self.gold["Q14"], self.generations), self.rules)
+        self.assertEqual(r.reason, "NC_GEN5_NONSEVERE_EXCLUDED")
+        self.assertNotIn("FSC_GEN5_QA_2605", {e.doc_id for e in r.evidence})
+
 
 class OutOfCalcRangeTest(unittest.TestCase):
     """규칙표에 공제 줄이 없는 항목은 금액을 짐작하지 않고 not_calculated로 돌려준다(CONTRACT 4.8)."""
@@ -233,6 +254,22 @@ class InputConditionTest(unittest.TestCase):
 
     def test_version_unknown_asks_certificate(self):
         self.assert_status(self.q10.model_copy(update={"doc_id": None, "generation": None}), "needs_input", ask="ASK_CERTIFICATE")
+
+    def test_version_unknown_collects_version_free_asks(self):
+        """증권이 없어도 판과 무관하게 정할 수 있는 되묻기는 함께 돌려준다(정답 Q25, 되묻기 모으기 10/23 결정):
+        입원/통원, 시행일(7/1)이 걸린 치료의 진료일, 어느 지원 판에서든 횟수를 세는 치료의 이력. 영수증 칸·비용은 묻지 않는다."""
+        q25 = calc_input_from_gold(self.gold["Q25"], self.generations)  # 증권이 없고 진료 칸은 치료(도수, 문장에서 확인)만 있음
+        r = calculate(q25, self.rules)
+        self.assertEqual((r.amount_status, r.amount_krw), ("needs_input", None))
+        self.assertEqual(r.ask_back, ["ASK_CERTIFICATE", "ASK_VISIT_TYPE", "ASK_VISIT_DATE", "ASK_HISTORY"])
+
+    def test_version_unknown_does_not_ask_what_may_not_matter(self):
+        """치료를 모르면 진료일·이력이 필요한지 정할 수 없어 묻지 않는다. 일반 통원은 시행일 있는 줄도, 이력 없이 못 하는 계산도 없다.
+        정답 Q25 입력에 치료가 들어가서(937b7d4) 치료 모름은 Q25에서 치료를 지워 만든다."""
+        no_treatment = vary(calc_input_from_gold(self.gold["Q25"], self.generations), treatment=None)
+        self.assertEqual(calculate(no_treatment, self.rules).ask_back, ["ASK_CERTIFICATE", "ASK_VISIT_TYPE", "ASK_TREATMENT"])
+        general = vary(self.q10, visit_date=None).model_copy(update={"doc_id": None, "generation": None, "history": None})
+        self.assertEqual(calculate(general, self.rules).ask_back, ["ASK_CERTIFICATE"])
 
     def test_inpatient_out_of_scope(self):
         self.assert_status(vary(self.q10, visit_type="inpatient"), "out_of_scope", "OOS_INPATIENT")
@@ -371,6 +408,24 @@ class HistoryCountTest(unittest.TestCase):
         r = self.run_hist(self.q10, [HistoryItem(date=date(2026, 4, 1), treatment="outpatient_general", paid_krw=10000)])
         self.assertEqual((r.amount_status, r.amount_krw), ("computed", 70000))
 
+    def test_managed_dosu_fiscal_year_counter(self):
+        """복지부 관리급여 도수 연간 횟수도 현황으로 낸다(정답 Q24, 답변 ②층). 2026년은 시행일 7/1~12/31,
+        12/1 진료 전 급여 도수 15회 / 연 15회(복지부 Q11)."""
+        r = calculate(calc_input_from_gold(self.gold["Q24"], self.generations), self.rules)
+        mohw = [(c.counter_group, c.period, c.period_start, c.period_end, c.used_count, c.count_limit) for c in r.counters]
+        self.assertEqual(mohw, [("MOHW_DOSU", "fiscal_year", date(2026, 7, 1), date(2026, 12, 31), 15, 15)])
+        self.assertIn("DOSU_MANAGED_LIMIT", r.warnings)
+
+    def test_managed_dosu_next_year_from_jan_1(self):
+        """2027년부터는 1/1이 시행일보다 늦어 기간이 1/1~12/31. 2026년 15회와 비급여 도수는 세지 않는다: 1회 / 연 15회."""
+        q24 = calc_input_from_gold(self.gold["Q24"], self.generations)
+        hist = q24.history + [HistoryItem(date=date(2027, 1, 11), treatment="manual_therapy", billing_category="benefit"),
+                              HistoryItem(date=date(2027, 1, 18), treatment="manual_therapy", billing_category="nonbenefit")]
+        r = calculate(vary(q24, visit_date=date(2027, 2, 1)).model_copy(update={"history": hist}), self.rules)
+        mohw = [(c.period_start, c.period_end, c.used_count, c.count_limit) for c in r.counters]
+        self.assertEqual(mohw, [(date(2027, 1, 1), date(2027, 12, 31), 1, 15)])
+        self.assertNotIn("DOSU_MANAGED_LIMIT", r.warnings)
+
 
 class SameDayItemsTest(unittest.TestCase):
     """같은 날 여러 항목(리뷰 결정 11). 일반 비급여 통원은 합쳐서 공제 한 번, 3대비급여는 치료마다 공제."""
@@ -494,6 +549,7 @@ class RuleTableTest(unittest.TestCase):
         "annual_amount_krw": "krw", "annual_count": "count", "first_block_count": "count", "review_block_count": "count",
         "annual_visit_limit": "count", "part_annual_count": "count", "weekly_count": "count", "daily_count": "count",
         "excluded": "bool", "excluded_simple_fatigue": "bool", "requires_severe": "bool", "same_session_one_part": "bool", "copay_rate": "ratio",
+        "covered_as_benefit": "bool",
     }
 
     @classmethod

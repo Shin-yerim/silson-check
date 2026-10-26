@@ -115,8 +115,16 @@ def answer_demo(ui: UserInput) -> Answer:
     pick = select_version(ui.certificate, versions())
     if pick.status != "ok":
         if pick.status == "ask":
+            # 판을 몰라도 정할 수 있는 되묻기(통원/입원·치료·진료일·이력)는 계산이 함께 모아 준다(PR #23)
+            asks = list(pick.ask_back)
+            if ui.visit is not None:
+                ci = CalcInput(doc_id=None, generation=None, visit=ui.visit, history=ui.history)
+                try:
+                    asks += [a for a in calculate(ci, rules()).ask_back if a not in asks]
+                except (CalcNotSupported, RuleTableError):
+                    pass
             return _answer(ui, None, [AnswerLayer(layer="unknown", text="어느 약관인지 정하려면 증권 정보가 더 필요해요.")],
-                           "needs_input", ask=pick.ask_back)
+                           "needs_input", ask=asks)
         text = REASON_INFO[pick.reason][1].rstrip(".") + ". 실손Check는 KB손해보험 4세대(24.01·26.02판)·5세대(26.07판) 실손만 지원해요."
         return _answer(ui, pick.doc_id, [AnswerLayer(layer="policy_amount", text=text)], "out_of_scope")
 

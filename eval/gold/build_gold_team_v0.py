@@ -1,9 +1,9 @@
-"""팀 정답 30문항 v0 → gold_team_v0.jsonl + gold_team_v0_검수표.md + team_documents_v0.json + team_policy_versions_v0.json
+"""팀 정답 30문항 v0 → gold_team_v0.jsonl + gold_team_v0_검수표.md (문서·판 목록은 data/processed/의 정본을 읽음)
 
     python build_gold_team_v0.py            (실손Check/schemas.py v0.3을 쓴다)
 
 - 근거는 팀 드라이브 rag_4팀_데이터의 자료만 써요: 약관 3개(4세대 24270·25091, 5세대 25369), 외부기준 txt 5개, 분쟁사례 txt 4개, 팀원 5세대 증권.
-  금융위 5세대 Q&A 등 드라이브 밖 자료는 쓰지 않아요.
+  드라이브 밖 자료는 쓰지 않아요. 금융위 5세대 Q&A는 10/23에 팀 자료(data/raw/외부기준)로 추가했고 5세대에만 근거로 써요.
 - 질문 문장에는 세대를 적지 않아요(사전기획서 v7 9.1). 판은 증권으로 골라요.
 - 쪽은 팀 PDF의 PDF 쪽이고, 외부기준·분쟁사례는 txt라 1이에요. 금액은 ratio_amount(원 미만 버림)로 계산했어요.
 - 7/1 이후 관리급여 도수치료는 팀 README 주의 3대로 '보험사 확인 필요'(NCALC_MANAGED_UNCONFIRMED)예요.
@@ -29,54 +29,13 @@ MOHW_PR, MOHW_QA = "MOHW_MANUAL_PR_2607", "MOHW_MANUAL_QA_2607"
 AUTHOR = "정재우"
 RAW = "data/raw"
 
-# ---------- 팀 자료 목록 (documents.json 초안) ----------
-documents = [
-    SourceDoc(doc_id=G4O, title="KB손보 실손의료비보장보험(무배당)(24.01) 약관", layer="policy", issuer="KB손해보험",
-              file=f"{RAW}/약관/KB_실손의료비보장보험_4세대_20240101_24270_비교.pdf", pages=146, page_offset=1),
-    SourceDoc(doc_id=G4N, title="KB손보 실손의료비보장보험(무배당)(26.02) 약관", layer="policy", issuer="KB손해보험",
-              file=f"{RAW}/약관/KB_실손의료비보장보험_4세대_20260201_25091_비교.pdf", pages=146, page_offset=1),
-    SourceDoc(doc_id=G5, title="KB손보 실손의료비보장보험(무배당)(26.07) 약관", layer="policy", issuer="KB손해보험",
-              file=f"{RAW}/약관/KB_실손의료비보장보험_5세대_20260701_25369_메인.pdf", pages=163, page_offset=2),
-    SourceDoc(doc_id=FSS, title="체외충격파 치료 관련 실손보험금 분쟁조정기준", layer="fss_standard", issuer="금융감독원",
-              issued_date=date(2026, 6, 24), effective_from=date(2026, 7, 1),
-              file=f"{RAW}/외부기준/금감원_분쟁조정기준_20260701_체외충격파.txt", note="txt, 쪽 없음"),
-    SourceDoc(doc_id=FSS_PR, title="체외충격파 치료 분쟁조정기준 마련 보도자료", layer="notice", issuer="금융감독원",
-              issued_date=date(2026, 6, 24), effective_from=date(2026, 7, 1),
-              file=f"{RAW}/외부기준/금감원_보도자료_20260624_체외충격파분쟁조정기준.txt", note="연간 산정 기준(7/1 이후 첫 치료일부터 1년)"),
-    SourceDoc(doc_id=FSS_MAN, title="도수치료 관련 실손보험금 분쟁해결기준", layer="fss_standard", issuer="금융감독원",
-              issued_date=date(2026, 1, 16), effective_from=date(2026, 1, 16),
-              file=f"{RAW}/외부기준/금감원_분쟁해결기준_20260116_도수치료.txt"),
-    SourceDoc(doc_id=MOHW_PR, title="도수치료 관리급여 7월 1일 시행 보도자료", layer="notice", issuer="보건복지부",
-              issued_date=date(2026, 7, 1), effective_from=date(2026, 7, 1),
-              file=f"{RAW}/외부기준/복지부_보도자료_20260701_도수치료관리급여.txt", note="43,850원·본인부담 95%·주 2회·연 15회(예외 24회)"),
-    SourceDoc(doc_id=MOHW_QA, title="도수치료 급여기준 관련 질의응답(발췌)", layer="notice", issuer="보건복지부",
-              issued_date=date(2026, 7, 1), effective_from=date(2026, 7, 1),
-              file=f"{RAW}/외부기준/복지부_QnA_20260701_도수치료급여기준.txt", note="39개 중 Q1·2·4·7~14 발췌. Q25 없음"),
-    SourceDoc(doc_id="FSS_CASE_072", title="무릎 주사치료가 '비급여 주사료'에 해당하여 실손보험금을 지급받지 못한 사례", layer="fss_case",
-              issuer="금융감독원", issued_date=date(2024, 10, 8), file=f"{RAW}/분쟁사례/금감원_분쟁사례_20241008_072_무릎주사_비급여주사료.txt", note="3세대 계약 사례"),
-    SourceDoc(doc_id="FSS_CASE_099", title="4세대 실손보험 가입자가 비급여 보험금 수령액에 따라 보험료가 할증된 사례", layer="fss_case",
-              issuer="금융감독원", issued_date=date(2025, 3, 11), file=f"{RAW}/분쟁사례/금감원_분쟁사례_20250311_099_4세대비급여보험료할증.txt"),
-    SourceDoc(doc_id="FSS_CASE_128", title="의학적 증거가 뒷받침되지 않는 비급여 치료의 실손보험금 부지급 사례", layer="fss_case",
-              issuer="금융감독원", issued_date=date(2026, 1, 16), file=f"{RAW}/분쟁사례/금감원_분쟁사례_20260116_128_의학적증거없는비급여치료.txt"),
-    SourceDoc(doc_id="FSS_CASE_157", title="'비급여 주사료'에 해당하는 '관절강내 무릎 주사치료'에 대하여 실손보험금을 지급받지 못한 사례", layer="fss_case",
-              issuer="금융감독원", issued_date=date(2026, 1, 9), file=f"{RAW}/분쟁사례/금감원_분쟁사례_20260109_157_관절강내무릎주사_비급여주사료.txt", note="3세대 계약 사례"),
-]
+# ---------- 팀 자료 목록·판 목록: 정본 data/processed/documents.json·policy_versions.json을 읽는다 ----------
+PROCESSED = HERE.parent.parent / "data" / "processed"
+documents = [SourceDoc.model_validate(d) for d in json.loads((PROCESSED / "documents.json").read_text(encoding="utf-8"))]
+versions = [PolicyVersion.model_validate(v) for v in json.loads((PROCESSED / "policy_versions.json").read_text(encoding="utf-8"))]
 G4_COV = ["injury_benefit", "disease_benefit", "injury_nonbenefit", "disease_nonbenefit", "three_nonbenefit"]
 G5_COV = ["injury_benefit", "disease_benefit", "severe_injury_nonbenefit", "severe_disease_nonbenefit", "severe_three_nonbenefit",
           "nonsevere_injury_nonbenefit", "nonsevere_disease_nonbenefit", "nonsevere_mri"]
-versions = [
-    PolicyVersion(doc_id=G4O, product_name="KB손보 실손의료비보장보험(무배당)(24.01)", version_label="24.01", generation=4, product_code="24270",
-                  sale_from=date(2024, 1, 1), sale_to=date(2024, 3, 31), supported=True, coverages_offered=G4_COV,
-                  search_pages=[PageRange(start=35, end=44), PageRange(start=51, end=73), PageRange(start=75, end=86)], note="비교용"),
-    PolicyVersion(doc_id=G4N, product_name="KB손보 실손의료비보장보험(무배당)(26.02)", version_label="26.02", generation=4, product_code="25091",
-                  sale_from=date(2026, 2, 1), sale_to=date(2026, 4, 30), supported=True, coverages_offered=G4_COV,
-                  search_pages=[PageRange(start=35, end=45), PageRange(start=51, end=73), PageRange(start=75, end=86)], note="비교용(5세대 직전)"),
-    PolicyVersion(doc_id=G5, product_name="KB손보 실손의료비보장보험(무배당)(26.07)", version_label="26.07", generation=5, product_code="25369",
-                  sale_from=date(2026, 7, 1), sale_to=date(2026, 8, 31), supported=True, coverages_offered=G5_COV,
-                  search_pages=[PageRange(start=37, end=47), PageRange(start=54, end=77), PageRange(start=80, end=92), PageRange(start=93, end=105)],
-                  note="메인(팀원 증권과 같은 약관)"),
-]
-
 # ---------- 증권 ----------
 def cert4(contract=date(2026, 3, 10), label="26.02", name=None, insurer="KB손해보험"):
     """4세대 증권. 계약일은 판매 기간 안(26.02: 2026-02-01~04-30, 24.01: 2024-01-01~03-31)."""
@@ -404,7 +363,8 @@ add(GoldItem(item_id="Q24", question_type="priority_boundary", tags=["team", "ma
 
 # ===================== 되묻기 3 =====================
 add(GoldItem(item_id="Q25", question_type="ask_back", tags=["team", "manual_therapy"],
-    input=UserInput(question="도수치료 받으면 얼마 받아요?", pii_masked=True),
+    input=UserInput(question="도수치료 받으면 얼마 받아요?", visit=VisitInfo(treatment="manual_therapy"), pii_masked=True,
+                    filled_from_text=["visit.treatment"]),  # 질문 문장의 '도수치료'를 화면에서 확인받은 값(10/26, PR #23 제안)
     expected=Expected(amount_status="needs_input", must_ask=["ASK_CERTIFICATE", "ASK_VISIT_DATE", "ASK_HISTORY"], must_not=["금액을 단정"]),
     source="사전기획서 v7 9.1 예시 7", author=AUTHOR), "-")
 
@@ -466,7 +426,7 @@ REVIEW = {  # id: (근거 대조, 금액 재계산, 메모)
     "Q19": ("4G24.01 p.79 <표1>(26.02와 같은 숫자)", "70,000 맞음", "-"), "Q20": ("5G p.102 ③18호", "-", "중증 여부는 양식 답변(비중증)으로 넣은 값"),
     "Q21": ("4G p.79, 금감원 기준 7/1 시행, 보도자료 연간 산정기준", "-", "-"), "Q22": ("4G24.01 p.79 <표1>·주), 금감원 ㈏", "70,000 맞음", "약관 13회째·금감원 연 12회·무릎 7회째 모두 맞음"),
     "Q23": ("Q&A Q2·Q7, 4G p.79", "6/30분 50,000 맞음", "-"), "Q24": ("Q&A Q11·Q13·Q14, 보도자료, 5G p.101 17호", "-", "8/3부터 매주 15회 → 12/1은 16회째"),
-    "Q25": ("근거 없음(되묻기)", "-", "-"), "Q26": ("5G p.85 ① 산정특례, p.102 18호", "-", "-"), "Q27": ("4G p.79(참고)", "-", "-"),
+    "Q25": ("근거 없음(되묻기)", "-", "입력에 치료=도수(문장에서 확인)를 넣음. 그래야 진료일·이력을 물을 수 있음(10/26)"), "Q26": ("5G p.85 ① 산정특례, p.102 18호", "-", "-"), "Q27": ("4G p.79(참고)", "-", "-"),
     "Q28": ("근거 없음(범위 밖)", "-", "-"), "Q29": ("근거 없음(범위 밖)", "-", "-"), "Q30": ("근거 없음(범위 밖)", "-", "판 고르기에 2021-07-01 날짜 규칙 구현 필요"),
 }
 assert set(REVIEW) == {i.item_id for i in items}
@@ -495,14 +455,12 @@ for i in items:
     assert "세대" not in i.input.question or i.item_id in ("Q19", "Q20", "Q26"), i.item_id
 
 n = write_jsonl(HERE / "gold_team_v0.jsonl", items)
-(HERE / "team_documents_v0.json").write_text(json.dumps([d.model_dump(mode="json", exclude_none=True) for d in documents], ensure_ascii=False, indent=2), encoding="utf-8", newline="\n")
-(HERE / "team_policy_versions_v0.json").write_text(json.dumps([v.model_dump(mode="json", exclude_none=True) for v in versions], ensure_ascii=False, indent=2), encoding="utf-8", newline="\n")
 
 TYPE_KO = {"amount": "금액", "unknown": "확인 불가", "coverage": "보장 여부", "version": "버전", "priority_boundary": "우선순위·경계", "ask_back": "되묻기", "refusal": "거절"}
 md = [f"# 팀 정답 30문항 v0 검수표 (schema v{SCHEMA_VERSION}, 2026-10-22 · 10-23 팀 결정 반영)", "",
       "`build_gold_team_v0.py`가 만든 `gold_team_v0.jsonl`의 요약이에요. 근거는 팀 드라이브 `rag_4팀_데이터`의 자료만 썼고(약관 3개·외부기준 5개·분쟁사례 4개·팀원 증권), 쪽은 팀 PDF의 PDF 쪽이에요(외부기준·분쟁사례는 txt라 1). 2026-10-23 검수: 30문항 모두 `status=reviewed`(검수 이윤지)예요(아래 '검수 결과').",
       "질문 문장에는 세대를 적지 않았어요(v7 9.1). Q19·Q26은 '몇 세대인지 모르겠다'는 사용자, Q20은 세대를 잘못 말하는 사용자예요. 5세대 문항의 증권은 팀원 증권(26.07, 계약일 2026-07-29)과 같은 내용이고, 4세대 문항의 계약일은 판매 기간 안이에요. 금액은 `ratio_amount`(원 미만 버림)로 계산했어요.",
-      "7/1 이후 관리급여 도수치료(Q12·Q24)는 팀 README 주의 3대로 '보험사 확인 필요'예요. 금융위 5세대 Q&A는 드라이브에 없어 쓰지 않았어요.", "",
+      "7/1 이후 관리급여 도수치료: Q12(4세대)는 팀 README 주의 3대로 '보험사 확인 필요'예요. Q24(5세대)는 영수증 칸을 몰라 되묻는 문항이에요. 금융위 5세대 Q&A(10/23 추가)는 5세대 급여 칸일 때만 근거로 써서 두 문항 모두 결과는 그대로예요.", "",
       "구성: 금액 10 · 확인 불가 2 · 보장 여부 5 · 버전 3 · 우선순위·경계 4 · 되묻기 3 · 거절 3", "",
       "| id | 유형 | 질문 | 기대 상태 | 되묻기 / 주의 | 근거(PDF 쪽) | 검수 때 볼 것 |", "|---|---|---|---|---|---|---|"]
 for r in review:
@@ -523,8 +481,7 @@ md += ["", "## 10/23 팀 결정", "",
        "- Q05: 질문을 단순하게, 중증 여부는 화면 양식 답변으로, 질환명 삭제(Q26 되묻기와 짝)",
        "- Q02: 질문에 진찰·비급여 초음파 검사를 명시, 150,000원 유지",
        "- Q10: Q02와 같은 방식으로 질문의 '치료'를 '진찰·비급여 초음파 검사'로 바꿈, 70,000원 유지", "",
-       "## 함께 만든 파일", "", "- `team_documents_v0.json`: 팀 자료 12개의 `SourceDoc` 목록. 2026-10-23에 `data/processed/documents.json`으로 옮겼고, **정본은 `data/processed/`**예요. 이 파일은 정답지를 만들 때 함께 써지는 사본이라 고치지 않아요",
-       "- `team_policy_versions_v0.json`: 판 3개의 `PolicyVersion`(판매 기간·상품코드·검색 대상 쪽은 팀 메타데이터 csv 그대로). 정본은 `data/processed/policy_versions.json`", "",
+       "## 문서 목록·판 목록", "", "- 정답지를 만들 때 `data/processed/documents.json`·`policy_versions.json`(정본, 데이터 담당)을 읽어 근거 문서 id·판을 검증해요. 사본은 만들지 않아요(10/26).", "",
        "## 검수 순서 제안", "",
        "1. 금액 10문항(Q01~Q10)은 규칙 담당이 아닌 2명이 약관을 보고 따로 계산해 맞춰요.",
        "2. '검수 때 볼 것'의 가정(4.8 표, 10회 뒤 상태, 이력 모름, 1~3세대 판정)을 팀이 정하면 `expected`를 고쳐요.",

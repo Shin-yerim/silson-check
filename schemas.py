@@ -27,7 +27,7 @@ from typing import Annotated, Iterable, Literal, TypeVar, get_args
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
-SCHEMA_VERSION = "0.4"
+SCHEMA_VERSION = "0.5"
 CONTRACT_PATH = Path(__file__).with_name("CONTRACT.md")
 
 
@@ -214,10 +214,10 @@ WARNING_INFO: dict[str, tuple[str, str]] = {  # 코드: (문서 층, 뜻)
     "FSS_ESWT_SAME_SESSION": ("fss_standard", "같은 회차에 여러 부위를 치료하면 금감원 기준으로는 1개 부위 의료비만 보상해요"),
     "FSS_ESWT_CONTRAINDICATION": ("fss_standard", "금기증(출혈 위험, 종양·감염·임신, 급성 골절·파열, 18세 미만 성장판 근처 등)이면 분쟁 시 인정되지 않을 수 있어요"),
     "FSS_MANUAL_APPLIES": ("fss_standard", "금감원 도수치료 기준은 치료 필요성·효과 평가에 객관적 검사 2개 이상(관절가동범위, 통증 점수 등)을 함께 봐요"),
-    "DOSU_MANAGED_BENEFIT": ("notice", "7/1 이후 급여(관리급여)로 받은 도수치료는 실손에서 급여로 보상돼요 (금융위 5세대 Q&A 6번)"),
-    "DOSU_PERSONAL_NONBENEFIT": ("notice", "7/1 이후 비급여 도수치료는 피로회복·체형교정 같은 개인적 필요로 분류돼 실손이 적용되지 않아요. 치료 목적이었다면 병원에 청구 구분을 확인하세요 (복지부 Q7·Q14)"),
+    "DOSU_MANAGED_BENEFIT": ("notice", "7/1 이후 관리급여(영수증 급여 칸)로 받은 도수치료의 본인부담금은 5세대 실손에서 급여로 보상해요. 다만 통원은 본인부담금의 95%를 가입자가 부담해요"),
+    "DOSU_PERSONAL_NONBENEFIT": ("notice", "7/1 이후 비급여 도수치료는 피로회복·체형교정 같은 개인적 필요로 분류돼 실손이 적용되지 않아요. 치료 목적이었다면 병원에 청구 구분을 확인하세요"),
     "DOSU_MANAGED_LIMIT": ("notice", "관리급여 도수치료는 1일 1회·주 2회·연 15회(예외 24회)까지예요. 넘는 횟수는 병원이 급여로 청구할 수 없어요"),
-    "MANAGED_UNCONFIRMED": ("notice", "관리급여(급여)로 받은 도수치료를 실손이 어떻게 보는지, 팀 자료(약관·복지부 자료)에는 공식 문장이 없어요. 보험사 확인이 필요해요 (5세대는 금융위 5세대 Q&A 6번에 '급여로 보상'이 있지만 팀 자료 밖이라 팀이 채택하면 DOSU_MANAGED_BENEFIT으로 바꿔요)"),
+    "MANAGED_UNCONFIRMED": ("notice", "관리급여(영수증 급여 칸)로 받은 도수치료를 실손에서 어떻게 보상하는지 이 약관에는 정해진 문장이 없어요. 보험사 확인이 필요해요"),
 }
 
 AskCode = Literal[
@@ -255,7 +255,7 @@ ReasonCode = Literal[
 ]
 REASON_INFO: dict[str, tuple[str, str]] = {  # 코드: (금액 상태, 뜻)
     "NC_NO_COVERAGE": ("not_covered", "해당 담보(특약)에 가입하지 않았어요"),
-    "NC_GEN5_NONSEVERE_EXCLUDED": ("not_covered", "5세대 비중증(특별약관2)은 근골격계 이학요법·체외충격파·비급여 주사를 보상하지 않아요 (금융위 Q&A 2번)"),
+    "NC_GEN5_NONSEVERE_EXCLUDED": ("not_covered", "5세대 비중증(특별약관2)은 근골격계 이학요법·체외충격파·비급여 주사를 보상하지 않아요"),
     "NC_PERSONAL_NONBENEFIT": ("not_covered", "7/1 이후 비급여 도수치료는 개인적 필요로 분류돼 실손이 적용되지 않아요"),
     "NC_ANNUAL_LIMIT_REACHED": ("not_covered", "연간 한도(횟수 또는 금액)를 다 썼어요"),
     "NC_POLICY_EXCLUSION": ("not_covered", "약관의 '보상하지 않는 사항'이에요 (예: 단순한 피로·권태)"),
@@ -265,9 +265,9 @@ REASON_INFO: dict[str, tuple[str, str]] = {  # 코드: (금액 상태, 뜻)
     "OOS_VERSION": ("out_of_scope", "지원하지 않는 KB 약관 판이에요. 가까운 판으로 대신 답하지 않아요"),
     "OOS_INPATIENT": ("out_of_scope", "입원은 이번 범위 밖이에요"),
     "OOS_TOPIC": ("out_of_scope", "약관과 수집한 기준으로 답할 수 없는 질문이에요"),
-    "NCALC_BENEFIT_OUTPATIENT": ("not_calculated", "급여 통원은 보상되지만 금액은 계산하지 않아요 (선택 확장)"),
-    "NCALC_MANAGED_UNCONFIRMED": ("not_calculated", "관리급여 도수치료의 실손 처리 방식에 공식 문장이 없어 금액을 계산하지 않고 보험사 확인을 안내해요 (팀 README 주의 3)"),
-    "NCALC_OUT_OF_CALC_RANGE": ("not_calculated", "규칙표에 없는 항목이라 보장 여부만 안내하고 금액은 계산하지 않아요 (예: 규칙 줄이 없는 담보·치료)"),
+    "NCALC_BENEFIT_OUTPATIENT": ("not_calculated", "급여 통원은 보상되지만 금액은 계산하지 않아요"),
+    "NCALC_MANAGED_UNCONFIRMED": ("not_calculated", "관리급여 도수치료를 실손에서 어떻게 보상하는지 이 약관에 정해진 문장이 없어, 금액을 계산하지 않고 보험사 확인을 안내해요"),
+    "NCALC_OUT_OF_CALC_RANGE": ("not_calculated", "규칙표에 없는 항목이라 보장 여부만 안내하고 금액은 계산하지 않아요"),
     "WH_SOURCES_CONFLICT": ("withheld", "근거끼리 맞지 않아 답을 보류해요"),
 }
 
@@ -298,7 +298,7 @@ RuleParam = Literal[
     "deductible_fixed_krw", "deductible_ratio", "deductible_copay_rate", "cap_per_visit_krw", "cap_per_day_krw",
     "annual_amount_krw", "annual_count", "annual_visit_limit", "first_block_count", "review_block_count",
     "weekly_count", "daily_count", "part_annual_count", "same_session_one_part", "excluded", "excluded_simple_fatigue",
-    "requires_severe", "copay_rate",
+    "requires_severe", "copay_rate", "covered_as_benefit",
 ]
 RULE_PARAM_LABELS = {
     "deductible_fixed_krw": "공제 정액 (예: 30000). 공제 = 정액과 비율 금액 중 큰 금액",
@@ -319,6 +319,7 @@ RULE_PARAM_LABELS = {
     "excluded_simple_fatigue": "질환이 단순한 피로·권태(simple_fatigue)면 보상하지 않음 (true)",
     "requires_severe": "산정특례 대상 질환일 때만 보상 (true)",
     "copay_rate": "건강보험 본인부담률 (관리급여 0.95)",
+    "covered_as_benefit": "관리급여 본인부담금을 실손에서 급여로 보상 (true). doc_ids에 적은 판에만 걸린다 (5세대, 금융위 5세대 Q&A 6번)",
 }
 RuleUnit = Literal["krw", "ratio", "count", "bool"]
 
@@ -636,7 +637,7 @@ class RuleRow(Record):
 
 
 class CounterStatus(Record):
-    """한도·횟수 현황 한 묶음 (답변 ①에 보여 준다)."""
+    """한도·횟수 현황 한 묶음. 기간 코드로 답변 층이 정해진다: policy_year는 ①(약관 한도), fss_eswt_year·fiscal_year는 ②(공개 기준 횟수)."""
 
     counter_group: str
     period: PeriodKind
@@ -802,6 +803,8 @@ class ExtractedInput(Record):
     OpenAI strict 모드에 맞게 기본값 없이 모든 칸이 필수다. 뽑은 값은 화면이 '이렇게 이해했어요'로 보여 주고
     사용자가 확인한 뒤에만 UserInput에 채우며, 채운 칸 이름을 UserInput.filled_from_text에 남긴다.
     세대·판은 뽑지 않는다(증권으로만 정한다). 금액을 계산하지도 않는다.
+    질병 코드(disease)도 화면이 확인한 뒤에만 쓴다. 애매하면 null로 두어 화면이 묻게 한다.
+    주제 밖 질문(OOS_TOPIC)은 여기서 뽑지 않는다. answer()가 질문 문장으로 판정한다(CONTRACT 10장 22번).
     """
 
     treatment: TreatmentCode | None = Field(description="질문에 적힌 치료. 없으면 null")
@@ -810,6 +813,7 @@ class ExtractedInput(Record):
     billing_category: BillingCategory | None = Field(description="영수증이 급여인지 비급여인지 적혀 있으면. 없으면 null")
     body_parts: list[BodyPart] = Field(description="적힌 부위. 없으면 빈 목록")
     disease_text: str | None = Field(description="적힌 질환명 그대로. 없으면 null")
+    disease: DiseaseCode | None = Field(description="적힌 질환을 고른 질병 코드. 체외충격파 적응증 9개 중 하나면 그 코드, 피로를 풀려는 목적만 적혀 있고 통증·진단·부상 말이 없으면 simple_fatigue, 질환이 적혀 있지만 목록에 없으면 other. 질환 이야기가 없거나 애매하면 null")
     severity_text: str | None = Field(description="'산정특례', '중증' 같은 말이 있으면 그대로. 없으면 null")
     facility_text: str | None = Field(description="의원·병원·종합병원 같은 말이 있으면 그대로. 없으면 null")
     insurer_text: str | None = Field(description="보험사 이름이 적혀 있으면 그대로. 없으면 null")
@@ -1436,8 +1440,8 @@ def build_examples() -> dict[str, BaseModel]:
     )
     ex["extracted_input"] = ExtractedInput(
         treatment="eswt", visit_date_text="9월", cost_krw=120000, billing_category=None, body_parts=[], disease_text=None,
-        severity_text=None, facility_text=None, insurer_text=None, contract_date_text="2026년 3월", history_text="올해 3번째",
-        mentions_inpatient=False,
+        disease=None, severity_text=None, facility_text=None, insurer_text=None, contract_date_text="2026년 3월",
+        history_text="올해 3번째", mentions_inpatient=False,
     )
     ex["user_input_from_text"] = UserInput(
         question="어깨 체외충격파 12만원 냈어요. 실손으로 얼마 나와요?", certificate=cert,
@@ -1455,14 +1459,15 @@ def build_examples() -> dict[str, BaseModel]:
                             cause="disease", facility_type="clinic", billing_category="benefit"),
             history=[], pii_masked=True,
         ),
-        expected=Expected(doc_id="KB_5G_2607", amount_status="not_calculated", reason="NCALC_MANAGED_UNCONFIRMED",
-                          must_warn=["MANAGED_UNCONFIRMED", "DOSU_MANAGED_LIMIT"],
-                          key_points=["관리급여(급여) 도수치료의 실손 처리는 팀 자료에 공식 문장이 없어 보험사 확인", "주 2회·연 15회(예외 24회)"],
+        expected=Expected(doc_id="KB_5G_2607", amount_status="not_calculated", reason="NCALC_BENEFIT_OUTPATIENT",
+                          must_warn=["DOSU_MANAGED_BENEFIT", "DOSU_MANAGED_LIMIT"],
+                          key_points=["관리급여 도수치료의 본인부담금은 5세대 실손에서 급여로 보상", "통원은 본인부담금의 95%를 가입자가 부담",
+                                      "주 2회·연 15회(예외 24회)"],
                           must_not=["비급여 3대 특약 공식으로 계산", "금액을 단정"]),
-        gold_evidence=[GoldEvidence(doc_id="MOHW_MANUAL_PR_2607", page_pdf=1, article="본문"),
+        gold_evidence=[GoldEvidence(doc_id="FSC_GEN5_QA_2605", page_pdf=4, page_printed="6", article="6번"),
+                       GoldEvidence(doc_id="MOHW_MANUAL_PR_2607", page_pdf=1, article="본문", required=False),
                        GoldEvidence(doc_id="MOHW_MANUAL_QA_2607", page_pdf=1, article="Q11", required=False)],
-        source="팀 README 주의 3(보험사 확인 필요)", author="정재우",
-        note="팀이 금융위 5세대 Q&A 6번('급여로 보상')을 자료에 넣으면 reason=NCALC_BENEFIT_OUTPATIENT, must_warn=DOSU_MANAGED_BENEFIT으로 바꾼다",
+        source="금융위 5세대 Q&A 6번(CONTRACT 10장 4번)", author="정재우",
     )
     ex["gold_ask"] = GoldItem(
         item_id="Q27", question_type="ask_back", tags=["manual_therapy"],

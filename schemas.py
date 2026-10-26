@@ -27,7 +27,7 @@ from typing import Annotated, Iterable, Literal, TypeVar, get_args
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
-SCHEMA_VERSION = "0.4"
+SCHEMA_VERSION = "0.5"
 CONTRACT_PATH = Path(__file__).with_name("CONTRACT.md")
 
 
@@ -636,7 +636,7 @@ class RuleRow(Record):
 
 
 class CounterStatus(Record):
-    """한도·횟수 현황 한 묶음 (답변 ①에 보여 준다)."""
+    """한도·횟수 현황 한 묶음. 기간 코드로 답변 층이 정해진다: policy_year는 ①(약관 한도), fss_eswt_year·fiscal_year는 ②(공개 기준 횟수)."""
 
     counter_group: str
     period: PeriodKind
@@ -802,6 +802,8 @@ class ExtractedInput(Record):
     OpenAI strict 모드에 맞게 기본값 없이 모든 칸이 필수다. 뽑은 값은 화면이 '이렇게 이해했어요'로 보여 주고
     사용자가 확인한 뒤에만 UserInput에 채우며, 채운 칸 이름을 UserInput.filled_from_text에 남긴다.
     세대·판은 뽑지 않는다(증권으로만 정한다). 금액을 계산하지도 않는다.
+    질병 코드(disease)도 화면이 확인한 뒤에만 쓴다. 애매하면 null로 두어 화면이 묻게 한다.
+    주제 밖 질문(OOS_TOPIC)은 여기서 뽑지 않는다. answer()가 질문 문장으로 판정한다(CONTRACT 10장 22번).
     """
 
     treatment: TreatmentCode | None = Field(description="질문에 적힌 치료. 없으면 null")
@@ -810,6 +812,7 @@ class ExtractedInput(Record):
     billing_category: BillingCategory | None = Field(description="영수증이 급여인지 비급여인지 적혀 있으면. 없으면 null")
     body_parts: list[BodyPart] = Field(description="적힌 부위. 없으면 빈 목록")
     disease_text: str | None = Field(description="적힌 질환명 그대로. 없으면 null")
+    disease: DiseaseCode | None = Field(description="적힌 질환을 고른 질병 코드. 체외충격파 적응증 9개 중 하나면 그 코드, 피로를 풀려는 목적만 적혀 있고 통증·진단·부상 말이 없으면 simple_fatigue, 질환이 적혀 있지만 목록에 없으면 other. 질환 이야기가 없거나 애매하면 null")
     severity_text: str | None = Field(description="'산정특례', '중증' 같은 말이 있으면 그대로. 없으면 null")
     facility_text: str | None = Field(description="의원·병원·종합병원 같은 말이 있으면 그대로. 없으면 null")
     insurer_text: str | None = Field(description="보험사 이름이 적혀 있으면 그대로. 없으면 null")
@@ -1436,8 +1439,8 @@ def build_examples() -> dict[str, BaseModel]:
     )
     ex["extracted_input"] = ExtractedInput(
         treatment="eswt", visit_date_text="9월", cost_krw=120000, billing_category=None, body_parts=[], disease_text=None,
-        severity_text=None, facility_text=None, insurer_text=None, contract_date_text="2026년 3월", history_text="올해 3번째",
-        mentions_inpatient=False,
+        disease=None, severity_text=None, facility_text=None, insurer_text=None, contract_date_text="2026년 3월",
+        history_text="올해 3번째", mentions_inpatient=False,
     )
     ex["user_input_from_text"] = UserInput(
         question="어깨 체외충격파 12만원 냈어요. 실손으로 얼마 나와요?", certificate=cert,

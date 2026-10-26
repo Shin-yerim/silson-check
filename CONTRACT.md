@@ -5,6 +5,7 @@
 > **v0.4에서 바뀐 것:** 질병 코드 `simple_fatigue`(단순한 피로·권태, 약관 면책 판정용)와 규칙 종류 `excluded_simple_fatigue`를 더했어요. 질문 문장의 '피곤해서', '피로 풀려고' 같은 말은 입력 정리가 이 코드로 바꿔 화면에서 확인받아요(정답 Q17).
 > **v0.3에서 바뀐 것:** 세대 1~5 허용(증권만으로 1~3세대 판정), 질문 문장에서 칸을 뽑는 `ExtractedInput`, 사유 코드 2개(`NCALC_MANAGED_UNCONFIRMED`·`NCALC_OUT_OF_CALC_RANGE`), 4세대 일반 비급여 통원·5세대 중증 통원 규칙 줄, 쪽 번호·판매 기간·상품코드를 팀 드라이브 파일 기준으로 확정, 정답을 팀용(`gold_team_v0.jsonl`)과 로컬용으로 분리. [호환 깨짐] 코드 이름 둘이 바뀌었어요: `GEN4_MANAGED_UNCONFIRMED` → `MANAGED_UNCONFIRMED`, 문서 id `FSS_ESWT_2606` → `FSS_ESWT_2607`.
 > **v0.3 이후 글 수정(10/23, 칸·코드 변화 없음):** 5장 판 고르기 순서 정리(증권 → 보험사 → 판 이름 → 판매 기간 → 1~3세대 임시 규칙 → 되묻기)와 4.6 `status` 뜻, 4.8 표의 '7/1 이후 · 비급여'(5세대 비중증)·'7/1 이후 · 모름' 줄, 이력을 모를 때의 되묻기 규칙, 9장 정답 파일 이름, 10장 결정 표시(4·5·15번, 새 18·19번). 10/23 검수한 팀 정답에 맞췄어요.
+> **금융위 5세대 Q&A 채택(10/26):** 규칙 종류 `covered_as_benefit`과 규칙표 줄 `FSC_G5_MANAGED_BENEFIT`을 더해 7/1 이후 5세대 급여 도수치료를 `NCALC_BENEFIT_OUTPATIENT` + `DOSU_MANAGED_BENEFIT`로 바꿨어요(4.8 표, 10장 4번). 화면에 보이는 사유·주의 문장(8장)에서 '(금융위 Q&A 2번)'·'(팀 README 주의 3)' 같은 근거 메모를 뺐어요. 근거는 문장이 아니라 `CalcResult.evidence`의 `doc_id`·쪽으로 보여요.
 > **처음 읽는 분께:** 0장(한눈에 보기)과 2장(기본 규칙)만 먼저 읽고, 4장에서는 자기 역할이 만들거나 받는 기록만 찾아 읽으세요. 나머지는 필요할 때 봐요.
 > **정본은 `schemas.py`예요.** 이 문서는 설명서라서, 둘이 다르면 `schemas.py`가 맞고 이 문서를 고쳐요.
 > **바꾸는 순서:** 디스코드에 한 줄 → `schemas.py`와 이 문서를 같은 PR에서 고침 → `python schemas.py` 통과 → 그 기록을 받아 쓰는 역할이 확인 → 합치기 (9장)
@@ -166,9 +167,9 @@ silson-check/
 | `MOHW_MANUAL_PR_2607` | 복지부 보도자료 (도수치료 관리급여 시행, 7/1 배포, txt) | notice | 2026-07-01 |
 | `MOHW_MANUAL_QA_2607` | 복지부 도수치료 급여기준 질의응답 (txt, 39개 중 Q1·2·4·7~14 발췌) | notice | 2026-07-01 |
 | `FSS_CASE_072` · `FSS_CASE_099` · `FSS_CASE_128` · `FSS_CASE_157` | 금감원 분쟁조정사례 4건 (txt) | fss_case | (날짜로 안 거름) |
-| `FSC_GEN5_QA_2605` | 금융위 5세대 실손 출시 Q&A (6번: 관리급여) | notice | 2026-05-06 |
+| `FSC_GEN5_QA_2605` | 금융위 5세대 실손 출시 Q&A (원본 PDF, 2번: 비중증 제외, 6번: 관리급여) | notice | 2026-05-06 |
 
-`file`은 팀 드라이브 폴더 구조 그대로예요(예: `data/raw/약관/KB_실손의료비보장보험_5세대_20260701_25369_메인.pdf`, `data/raw/외부기준/금감원_분쟁조정기준_20260701_체외충격파.txt`). 외부기준·분쟁사례는 쪽이 없는 txt라 `page_pdf=1`이에요. 복지부 질의응답 발췌본에는 Q25(F항·95%)가 없어서 95%의 근거는 복지부 보도자료로 적어요. `FSC_GEN5_QA_2605`는 팀 드라이브에 없어요. 7/1 이후 5세대 도수치료의 공식 답(Q&A 6번)이 이 문서에 있어서 넣자고 제안하지만, 팀이 넣기 전까지 팀 정답은 이 문서를 쓰지 않아요(10장 4번).
+`file`은 팀 드라이브 폴더 구조 그대로예요(예: `data/raw/약관/KB_실손의료비보장보험_5세대_20260701_25369_메인.pdf`, `data/raw/외부기준/금감원_분쟁조정기준_20260701_체외충격파.txt`). 외부기준·분쟁사례는 쪽이 없는 txt라 `page_pdf=1`이에요. 복지부 질의응답 발췌본에는 Q25(F항·95%)가 없어서 95%의 근거는 복지부 보도자료로 적어요. `FSC_GEN5_QA_2605`(`data/raw/외부기준/금융위_QnA_20260506_5세대실손출시.pdf`)는 A4 한 쪽에 원문 2쪽이 좌우로 붙은 원본 PDF라, `page_pdf`는 PDF 쪽이고 `page_printed`는 인쇄 쪽이에요(6번은 PDF 4쪽·인쇄 6쪽). 5세대 설명 자료라 5세대에만 근거로 써요(10장 4번).
 
 `PolicyVersion`은 약관 판 하나예요(`data/processed/policy_versions.json`). 판 고르기에 써요.
 
@@ -361,7 +362,7 @@ term,treatment,expand_to,generation,note
 |---|---|
 | `rule_id` | 규칙 id. 예: `G4_3NB_MSK_DED_FIXED` |
 | `layer` | 근거 문서의 층. 약관 규칙은 금액(①), 기준·안내 규칙은 주의점(②)에 써요 |
-| `doc_ids` | 이 규칙이 적용되는 판(약관) 또는 근거 문서(기준). 세미콜론으로 나눠요 |
+| `doc_ids` | 이 규칙이 적용되는 판(약관) 또는 근거 문서(기준). 세미콜론으로 나눠요. 기준·안내 줄에 판을 적으면 그 판에만 걸려요(예: `FSC_G5_MANAGED_BENEFIT`은 `KB_5G_2607`만) |
 | `coverage` | 담보 코드. 기준 규칙은 비워요 |
 | `treatments` | 치료 코드. 세미콜론으로 나눠요. 모든 치료면 `*`를 쓰고, 비우면 오류예요(빈칸 실수가 규칙을 조용히 넓히지 않게) |
 | `param` · `value` · `unit` | 규칙 종류 · 값 · 단위(`krw`·`ratio`·`count`·`bool`). 가입금액 연동이면 `value=SUM_INSURED` |
@@ -489,7 +490,7 @@ MOHW_DOSU_COPAY,notice,MOHW_MANUAL_PR_2607,,manual_therapy,copay_rate,0.95,ratio
 | 진료일 · 영수증 칸 | 금액 상태 | 사유 · 주의 코드 |
 |---|---|---|
 | 7/1 전 · 비급여 | 3대비급여로 계산 (4세대) | 5세대 비중증이면 `not_covered` + `NC_GEN5_NONSEVERE_EXCLUDED` |
-| 7/1 이후 · 급여 | `not_calculated` | 팀 자료 기준(README 주의 3): `NCALC_MANAGED_UNCONFIRMED` + `MANAGED_UNCONFIRMED`·`DOSU_MANAGED_LIMIT`. 팀이 금융위 5세대 Q&A 6번을 자료에 넣기로 하면 5세대는 `NCALC_BENEFIT_OUTPATIENT` + `DOSU_MANAGED_BENEFIT`로 바꿔요 |
+| 7/1 이후 · 급여 | `not_calculated` | 5세대: `NCALC_BENEFIT_OUTPATIENT` + `DOSU_MANAGED_BENEFIT`·`DOSU_MANAGED_LIMIT`. 근거는 금융위 5세대 Q&A 6번(규칙표 `FSC_G5_MANAGED_BENEFIT`, PDF 4쪽)이고, 이 근거는 급여 칸 결과에만 붙여요. 4세대: 약관에 관리급여 문장이 없어 `NCALC_MANAGED_UNCONFIRMED` + `MANAGED_UNCONFIRMED`·`DOSU_MANAGED_LIMIT`(정답 Q12). 어느 쪽이든 금액은 계산하지 않아요 |
 | 7/1 이후 · 비급여 | `not_covered` | `NC_PERSONAL_NONBENEFIT` + `DOSU_PERSONAL_NONBENEFIT`. 단, 5세대 비중증이면 약관의 특약2 제외(근골격계 이학요법, 상해 p.100 16호·질병 p.101 17호)가 먼저라 사유는 `NC_GEN5_NONSEVERE_EXCLUDED`이고 `DOSU_PERSONAL_NONBENEFIT`는 주의로 함께 붙여요(정답 Q14). 근거가 약관(①층)인 사유를 정부 안내(②층)보다 앞에 둬요 |
 | 7/1 이후 · 모름 | `needs_input` | `ASK_BILLING_CATEGORY`. 이전 급여 도수치료 이력이 복지부 연간 횟수(규칙표 `MOHW_DOSU_ANNUAL`, 2026년은 7/1부터 15회) 이상이면 `DOSU_MANAGED_LIMIT`를 함께 붙여요. 급여라면 넘는 회차는 병원이 급여로 청구할 수 없어서예요(정답 Q24) |
 
@@ -925,6 +926,7 @@ LLM 출력 모양은 두 가지예요.
 | `excluded_simple_fatigue` | 질환이 단순한 피로·권태(simple_fatigue)면 보상하지 않음 (true) |
 | `requires_severe` | 산정특례 대상 질환일 때만 보상 (true) |
 | `copay_rate` | 건강보험 본인부담률 (관리급여 0.95) |
+| `covered_as_benefit` | 관리급여 본인부담금을 실손에서 급여로 보상 (true). doc_ids에 적은 판에만 걸린다 (5세대, 금융위 5세대 Q&A 6번) |
 
 #### WarningCode 주의 코드
 
@@ -942,10 +944,10 @@ LLM 출력 모양은 두 가지예요.
 | `FSS_ESWT_SAME_SESSION` | fss_standard | 같은 회차에 여러 부위를 치료하면 금감원 기준으로는 1개 부위 의료비만 보상해요 |
 | `FSS_ESWT_CONTRAINDICATION` | fss_standard | 금기증(출혈 위험, 종양·감염·임신, 급성 골절·파열, 18세 미만 성장판 근처 등)이면 분쟁 시 인정되지 않을 수 있어요 |
 | `FSS_MANUAL_APPLIES` | fss_standard | 금감원 도수치료 기준은 치료 필요성·효과 평가에 객관적 검사 2개 이상(관절가동범위, 통증 점수 등)을 함께 봐요 |
-| `DOSU_MANAGED_BENEFIT` | notice | 7/1 이후 급여(관리급여)로 받은 도수치료는 실손에서 급여로 보상돼요 (금융위 5세대 Q&A 6번) |
-| `DOSU_PERSONAL_NONBENEFIT` | notice | 7/1 이후 비급여 도수치료는 피로회복·체형교정 같은 개인적 필요로 분류돼 실손이 적용되지 않아요. 치료 목적이었다면 병원에 청구 구분을 확인하세요 (복지부 Q7·Q14) |
+| `DOSU_MANAGED_BENEFIT` | notice | 7/1 이후 관리급여(영수증 급여 칸)로 받은 도수치료의 본인부담금은 5세대 실손에서 급여로 보상해요. 다만 통원은 본인부담금의 95%를 가입자가 부담해요 |
+| `DOSU_PERSONAL_NONBENEFIT` | notice | 7/1 이후 비급여 도수치료는 피로회복·체형교정 같은 개인적 필요로 분류돼 실손이 적용되지 않아요. 치료 목적이었다면 병원에 청구 구분을 확인하세요 |
 | `DOSU_MANAGED_LIMIT` | notice | 관리급여 도수치료는 1일 1회·주 2회·연 15회(예외 24회)까지예요. 넘는 횟수는 병원이 급여로 청구할 수 없어요 |
-| `MANAGED_UNCONFIRMED` | notice | 관리급여(급여)로 받은 도수치료를 실손이 어떻게 보는지, 팀 자료(약관·복지부 자료)에는 공식 문장이 없어요. 보험사 확인이 필요해요 (5세대는 금융위 5세대 Q&A 6번에 '급여로 보상'이 있지만 팀 자료 밖이라 팀이 채택하면 DOSU_MANAGED_BENEFIT으로 바꿔요) |
+| `MANAGED_UNCONFIRMED` | notice | 관리급여(영수증 급여 칸)로 받은 도수치료를 실손에서 어떻게 보상하는지 이 약관에는 정해진 문장이 없어요. 보험사 확인이 필요해요 |
 
 #### AskCode 되묻기 코드
 
@@ -975,7 +977,7 @@ LLM 출력 모양은 두 가지예요.
 | 코드 | 금액 상태 | 뜻 |
 |---|---|---|
 | `NC_NO_COVERAGE` | not_covered | 해당 담보(특약)에 가입하지 않았어요 |
-| `NC_GEN5_NONSEVERE_EXCLUDED` | not_covered | 5세대 비중증(특별약관2)은 근골격계 이학요법·체외충격파·비급여 주사를 보상하지 않아요 (금융위 Q&A 2번) |
+| `NC_GEN5_NONSEVERE_EXCLUDED` | not_covered | 5세대 비중증(특별약관2)은 근골격계 이학요법·체외충격파·비급여 주사를 보상하지 않아요 |
 | `NC_PERSONAL_NONBENEFIT` | not_covered | 7/1 이후 비급여 도수치료는 개인적 필요로 분류돼 실손이 적용되지 않아요 |
 | `NC_ANNUAL_LIMIT_REACHED` | not_covered | 연간 한도(횟수 또는 금액)를 다 썼어요 |
 | `NC_POLICY_EXCLUSION` | not_covered | 약관의 '보상하지 않는 사항'이에요 (예: 단순한 피로·권태) |
@@ -985,9 +987,9 @@ LLM 출력 모양은 두 가지예요.
 | `OOS_VERSION` | out_of_scope | 지원하지 않는 KB 약관 판이에요. 가까운 판으로 대신 답하지 않아요 |
 | `OOS_INPATIENT` | out_of_scope | 입원은 이번 범위 밖이에요 |
 | `OOS_TOPIC` | out_of_scope | 약관과 수집한 기준으로 답할 수 없는 질문이에요 |
-| `NCALC_BENEFIT_OUTPATIENT` | not_calculated | 급여 통원은 보상되지만 금액은 계산하지 않아요 (선택 확장) |
-| `NCALC_MANAGED_UNCONFIRMED` | not_calculated | 관리급여 도수치료의 실손 처리 방식에 공식 문장이 없어 금액을 계산하지 않고 보험사 확인을 안내해요 (팀 README 주의 3) |
-| `NCALC_OUT_OF_CALC_RANGE` | not_calculated | 규칙표에 없는 항목이라 보장 여부만 안내하고 금액은 계산하지 않아요 (예: 규칙 줄이 없는 담보·치료) |
+| `NCALC_BENEFIT_OUTPATIENT` | not_calculated | 급여 통원은 보상되지만 금액은 계산하지 않아요 |
+| `NCALC_MANAGED_UNCONFIRMED` | not_calculated | 관리급여 도수치료를 실손에서 어떻게 보상하는지 이 약관에 정해진 문장이 없어, 금액을 계산하지 않고 보험사 확인을 안내해요 |
+| `NCALC_OUT_OF_CALC_RANGE` | not_calculated | 규칙표에 없는 항목이라 보장 여부만 안내하고 금액은 계산하지 않아요 |
 | `WH_SOURCES_CONFLICT` | withheld | 근거끼리 맞지 않아 답을 보류해요 |
 
 ## 9. 바꾸는 절차
@@ -1016,7 +1018,7 @@ LLM 출력 모양은 두 가지예요.
 | 1 | 금액의 숫자 | 사람이 검증한 규칙표로 계산(`calc=rule_table`). v4안(LLM 추출)은 `calc=llm_extract`와 `ExtractedNumbers`로 받아, 규칙표와 비교해 추출 정확도를 재요. 실제 호출 1회에서 gpt-4o-mini는 자료 두 조각의 숫자 7개 중 5개만 맞혔어요(3장) | 기록 모양은 그대로이고 기본 실험 설정만 바뀌어요 |
 | 2 | 계산 범위 | 4세대 3대비급여, 5세대 중증 3대비급여, 5세대 비중증 통원(v4 금액 문항 4개) | 담보 코드 11개는 그대로 두고 규칙표 줄만 늘리거나 줄여요 |
 | 3 | 근거의 '쪽' | PDF 쪽과 인쇄 쪽을 둘 다 저장하고, 채점은 PDF 쪽 | 인쇄 쪽으로 채점하려면 `pages_overlap`과 정답 칸을 바꿔요 |
-| 4 | 7/1 이후 도수치료 | **결정(10/23):** 영수증 칸으로 나눠요(4.8). 비급여는 정부 안내(복지부 Q7·Q14)를 근거로 0원(`not_covered`)과 '근거가 정부 안내'라는 주의(정답 Q15·Q23). 급여는 4·5세대 모두 금액을 계산하지 않고 보험사 확인을 안내해요(`NCALC_MANAGED_UNCONFIRMED`, 팀 README 주의 3, 정답 Q12). 10/22 회의 권고(5세대 급여는 금융위 5세대 Q&A 6번으로 '급여로 보상' 안내)는 그 Q&A가 팀 자료에 없어 채택 전이에요. 참고치는 답변 문장에만 넣고 금액 칸에는 넣지 않아요 | 금융위 Q&A를 팀 자료에 넣으면 5세대 급여는 `NCALC_BENEFIT_OUTPATIENT` + `DOSU_MANAGED_BENEFIT`로 바꿔요. 금액(1회 약 2,090원)까지 내려면 `ReceiptAmounts`와 `facility_type`이 필수가 돼요 |
+| 4 | 7/1 이후 도수치료 | **결정(10/23):** 영수증 칸으로 나눠요(4.8). 비급여는 정부 안내(복지부 Q7·Q14)를 근거로 0원(`not_covered`)과 '근거가 정부 안내'라는 주의(정답 Q15·Q23). 급여는 금액을 계산하지 않아요. 5세대는 금융위 5세대 Q&A 6번('본인부담금은 실손에서 급여로 보상, 통원은 95% 부담')대로 `NCALC_BENEFIT_OUTPATIENT` + `DOSU_MANAGED_BENEFIT`이에요(**10/23 채택:** Q&A 원본을 `data/raw/외부기준/`에 넣음, 10/26 규칙표 반영). 4세대는 약관에 관리급여 문장이 없고 이 Q&A는 5세대 설명 자료라 보험사 확인을 안내해요(`NCALC_MANAGED_UNCONFIRMED`, 정답 Q12). 참고치는 답변 문장에만 넣고 금액 칸에는 넣지 않아요 | 5세대 금액(1회 약 2,090원)까지 내려면 `ReceiptAmounts`와 `facility_type`이 필수가 돼요(5세대 약관 p.55 급여 통원 공제의 '건강보험 본인부담률을 곱한 금액'). 4세대에 대한 공식 답이 나오면 `FSC_G5_MANAGED_BENEFIT` 같은 줄을 4세대 판으로 더해요 |
 | 5 | 입원 | 범위 밖 (`OOS_INPATIENT`). 계산 함수는 입원이면 판을 몰라도 `OOS_INPATIENT`를 돌려줘요. 10/23에 정답 Q30이 1~3세대 문항으로 바뀌어 팀 정답에는 입원 문항이 없어요 | 입원 규칙을 규칙표에 더해요. 정답에 입원 문항을 다시 넣을지는 팀이 정해요 |
 | 6 | 보상 여부를 모르는 이력 | 보상한 것으로 세고, 몇 회를 그렇게 셌는지 `assumed_paid_count`에 적어 알려 줘요. 남은 횟수를 실제보다 크게 말하지 않으려는 거예요 | `calculate()`의 세는 방법만 바뀌어요 |
 | 7 | 주(week) | 월~일 (복지부 Q10). 금감원 체외충격파 기준은 정의가 없어 같은 방식으로 가정 | `iso_week` 정의를 바꿔요 |

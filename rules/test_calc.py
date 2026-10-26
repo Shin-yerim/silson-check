@@ -132,6 +132,27 @@ class ManagedDosuBoundaryTest(unittest.TestCase):
         self.assertEqual(r.amount_status, "needs_input")
         self.assertIn("ASK_VISIT_DATE", r.ask_back)
 
+    def test_gen5_benefit_is_benefit_outpatient(self):
+        """5세대 7/1 이후 급여 칸 도수: 금융위 5세대 Q&A 6번대로 급여 통원이고 금액은 계산하지 않는다. 근거는 Q&A PDF 4쪽(10장 4번)."""
+        q14 = calc_input_from_gold(self.gold["Q14"], self.generations)  # 5세대, 8월 도수
+        r = calculate(vary(q14, billing_category="benefit"), self.rules)
+        self.assertEqual((r.amount_status, r.reason), ("not_calculated", "NCALC_BENEFIT_OUTPATIENT"))
+        self.assertLessEqual({"DOSU_MANAGED_BENEFIT", "DOSU_MANAGED_LIMIT"}, set(r.warnings))
+        self.assertNotIn("MANAGED_UNCONFIRMED", r.warnings)
+        self.assertIn(("FSC_GEN5_QA_2605", 4), {(e.doc_id, e.page_pdf) for e in r.evidence})
+
+    def test_gen5_qa_not_used_for_gen4(self):
+        """금융위 5세대 Q&A는 5세대 설명 자료라, 4세대 급여 도수(정답 Q12)는 보험사 확인 그대로이고 근거에도 넣지 않는다."""
+        r = calculate(calc_input_from_gold(self.gold["Q12"], self.generations), self.rules)
+        self.assertEqual(r.reason, "NCALC_MANAGED_UNCONFIRMED")
+        self.assertNotIn("FSC_GEN5_QA_2605", {e.doc_id for e in r.evidence})
+
+    def test_gen5_qa_not_cited_for_nonbenefit(self):
+        """Q&A 6번의 '급여로 보상'은 급여 칸 결과에만 근거로 붙인다. 비급여 0원 결과(정답 Q14)에 붙으면 보상된다고 읽힐 수 있다."""
+        r = calculate(calc_input_from_gold(self.gold["Q14"], self.generations), self.rules)
+        self.assertEqual(r.reason, "NC_GEN5_NONSEVERE_EXCLUDED")
+        self.assertNotIn("FSC_GEN5_QA_2605", {e.doc_id for e in r.evidence})
+
 
 class OutOfCalcRangeTest(unittest.TestCase):
     """규칙표에 공제 줄이 없는 항목은 금액을 짐작하지 않고 not_calculated로 돌려준다(CONTRACT 4.8)."""
@@ -527,6 +548,7 @@ class RuleTableTest(unittest.TestCase):
         "annual_amount_krw": "krw", "annual_count": "count", "first_block_count": "count", "review_block_count": "count",
         "annual_visit_limit": "count", "part_annual_count": "count", "weekly_count": "count", "daily_count": "count",
         "excluded": "bool", "excluded_simple_fatigue": "bool", "requires_severe": "bool", "same_session_one_part": "bool", "copay_rate": "ratio",
+        "covered_as_benefit": "bool",
     }
 
     @classmethod

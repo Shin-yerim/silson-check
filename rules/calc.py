@@ -53,6 +53,9 @@ STANDARD_WARNINGS = {"FSS_ESWT": "FSS_ESWT_APPLIES"}
 # 관리급여 도수치료 묶음(복지부). 이 줄들이 걸리는 진료일(7/1 이후, 시행일은 규칙표 visit_from)이면 영수증 칸으로 나눈다(CONTRACT 4.8 표).
 MANAGED_DOSU_GROUP = "MOHW_DOSU"
 
+# 관리급여 본인부담금을 실손에서 급여로 보상한다는 줄(금융위 5세대 Q&A 6번). 규칙표 doc_ids에 적은 판(5세대)에만 걸린다.
+MANAGED_BENEFIT_PARAM = "covered_as_benefit"
+
 # (세대, 중증 여부, 원인) → 비급여 통원 담보. 5세대 비중증은 특약2. 정답 문항을 하나씩 통과시키며 칸을 늘린다.
 NONBENEFIT_COVERAGE = {
     (4, None, "disease"): "disease_nonbenefit",
@@ -141,9 +144,14 @@ def _rows_for(rules: list[RuleRow], ci: CalcInput, coverage: str) -> dict[str, R
 
 
 def _standard_rows(rules: list[RuleRow], ci: CalcInput) -> list[RuleRow]:
-    """판과 상관없이 진료일·치료만으로 걸리는 기준·안내 줄(금감원 체외충격파 기준, 복지부 관리급여 도수치료 등)."""
+    """진료일·치료로 걸리는 기준·안내 줄(금감원 체외충격파 기준, 복지부 관리급여 도수치료 등).
+    - doc_ids에 약관 판을 적은 줄은 그 판에만 건다(금융위 5세대 Q&A는 5세대 설명 자료라 4세대에는 걸지 않음).
+    - 급여 보상 줄은 영수증 급여 칸일 때만 건다. 비급여 0원 결과의 근거에 붙으면 보상된다고 읽힐 수 있다."""
     v = ci.visit
-    return [r for r in rules if r.layer != "policy" and _applies(r, v.treatment, v.visit_date)]
+    versions = {d for r in rules if r.layer == "policy" for d in r.doc_ids}
+    return [r for r in rules if r.layer != "policy" and _applies(r, v.treatment, v.visit_date)
+            and (ci.doc_id in r.doc_ids or not versions & set(r.doc_ids))
+            and (r.param != MANAGED_BENEFIT_PARAM or v.billing_category == "benefit")]
 
 
 def _coverage_item(ci: CalcInput, coverage: str):
@@ -197,7 +205,11 @@ def _managed_dosu(ci: CalcInput, standards: list[RuleRow], warnings: list[str]) 
         return _result(ci, standards, amount_status="not_covered", reason="NC_PERSONAL_NONBENEFIT",
                        warnings=warnings + ["DOSU_PERSONAL_NONBENEFIT"])
     if v.billing_category == "benefit":
-        # 팀 자료에 관리급여의 실손 처리 공식 문장이 없어 금액을 내지 않는다(팀 README 주의 3, CONTRACT 10장 4번).
+        # 이 판에 급여 보상 줄이 있으면(5세대) 급여 통원으로 안내하고, 없으면(4세대) 약관에 관리급여의 실손 처리 문장이 없어
+        # 보험사 확인을 안내한다. 어느 쪽이든 금액은 내지 않는다(CONTRACT 10장 4번).
+        if any(r.param == MANAGED_BENEFIT_PARAM and r.value for r in standards):
+            return _result(ci, standards, amount_status="not_calculated", reason="NCALC_BENEFIT_OUTPATIENT",
+                           warnings=warnings + ["DOSU_MANAGED_BENEFIT", "DOSU_MANAGED_LIMIT"])
         return _result(ci, standards, amount_status="not_calculated", reason="NCALC_MANAGED_UNCONFIRMED",
                        warnings=warnings + ["MANAGED_UNCONFIRMED", "DOSU_MANAGED_LIMIT"])
     # 영수증 칸을 모르면 급여·비급여 어느 쪽인지 짐작하지 않고 되묻는다. 급여 이력이 복지부 연간 횟수 이상이면

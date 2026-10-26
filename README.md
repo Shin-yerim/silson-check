@@ -21,6 +21,7 @@ python schemas.py      # "문제 없음"이 나오면 준비 끝
 ## 변경 이력
 | 날짜 | 내용 | PR |
 |---|---|---|
+| 2026-10-26 | CONTRACT 4.1 문서 표: 금융위 5세대 Q&A(FSC_GEN5_QA_2605)의 적용 시작을 발표일 2026-05-06에서 시행일 2026-07-01로 바로잡음(effective_from은 진료일 필터라 시행일. 금감원 체외충격파 보도자료와 같은 방식). 발표일은 설명에 5/6으로 남김 | (PR 예정) |
 | 2026-10-26 | 10/22 계획 페이지 docs/silson-check-workflow.html 삭제(Baseline·실험 계획, 지금 내용은 AGENTS.md·CONTRACT.md에 있음). AGENTS.md·README의 링크 정리 | (main 직접 반영) |
 | 2026-10-26 | AGENTS.md를 지금 계획에 맞춤: '지금 계획'(최종 구현만, 화면→answer() 흐름, 확인 기준) 추가, 워크플로 페이지 대신 README를 읽게, 담당에 사람 이름·화면·연결, PR 확인과 main 합치기, 테스트·화면 실행 명령 | [#27](https://github.com/JJW000719/LG-CNS-KG-Project-2/pull/27) |
 | 2026-10-26 | 정답 폴더의 문서·판 목록 사본(eval/gold/team_documents_v0.json·team_policy_versions_v0.json)을 지우고, 정답지 빌드가 data/processed/의 정본을 읽게 바꿈. 정답 30문항 내용은 그대로 | (main 직접 반영) |

@@ -23,7 +23,7 @@
 ## 먼저 읽을 것
 
 1. `CONTRACT.md` 0장·2장: 데이터 형식 약속이에요. 기록 모양의 정본은 `schemas.py`예요.
-2. `README.md`: 설치·실행 방법과 변경 이력이에요. 최근 무엇이 바뀌었는지는 변경 이력 맨 위 줄부터 봐요. (`docs/silson-check-workflow.html`은 10/22 계획이라 Baseline·실험이 남아 있어요. 따르지 않아요.)
+2. `README.md`: 설치·실행 방법과 변경 이력이에요. 최근 무엇이 바뀌었는지는 변경 이력 맨 위 줄부터 봐요.
 3. `eval/gold/gold_team_v0_검수표.md`: 팀 정답 30문항이에요. 정답 JSONL은 손으로 고치지 않고 `eval/gold/build_gold_team_v0.py`를 고쳐 다시 만들어요. `eval/gold/local/`은 개인 작업용이라 커밋하지 않아요.
 4. 이어서 하는 작업이면 관련 PR 본문(`gh pr view <번호>`): 지난 작업의 이유와 확인 방법이 있어요.
 

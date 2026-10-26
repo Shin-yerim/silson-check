@@ -13,7 +13,7 @@ python schemas.py      # "문제 없음"이 나오면 준비 끝
 
 ## 주요 문서
 - [데이터 형식 약속](CONTRACT.md): 정본은 [schemas.py](schemas.py)예요. `python schemas.py`로 자체 점검해요.
-- [워크플로·역할 분담](docs/silson-check-workflow.html): 10/22 계획이에요. 이후 Baseline·실험은 하지 않기로 했어요. 지금 계획은 [AGENTS.md](AGENTS.md)의 '지금 계획'을 봐요.
+- 지금 계획·흐름·담당: [AGENTS.md](AGENTS.md)의 '지금 계획'과 '폴더와 담당'을 봐요.
 - [에이전트 공용 안내](AGENTS.md): Claude Code·Codex·Copilot 에이전트가 읽는 팀 규칙이에요.
 - 문서 목록·판 목록: `data/processed/documents.json`·`policy_versions.json` 한 곳에만 있어요(정답지 빌드도 이 파일을 읽어요).
 - [팀 정답 30문항 검수표](eval/gold/gold_team_v0_검수표.md): 정답은 [gold_team_v0.jsonl](eval/gold/gold_team_v0.jsonl)이고 `python eval/gold/build_gold_team_v0.py`로 다시 만들어요. 팀 드라이브 자료만으로 만들었어요. 개인 작업용 정답은 `eval/gold/local/`에 두고 올리지 않아요.
@@ -21,6 +21,7 @@ python schemas.py      # "문제 없음"이 나오면 준비 끝
 ## 변경 이력
 | 날짜 | 내용 | PR |
 |---|---|---|
+| 2026-10-26 | 10/22 계획 페이지 docs/silson-check-workflow.html 삭제(Baseline·실험 계획, 지금 내용은 AGENTS.md·CONTRACT.md에 있음). AGENTS.md·README의 링크 정리 | (main 직접 반영) |
 | 2026-10-26 | AGENTS.md를 지금 계획에 맞춤: '지금 계획'(최종 구현만, 화면→answer() 흐름, 확인 기준) 추가, 워크플로 페이지 대신 README를 읽게, 담당에 사람 이름·화면·연결, PR 확인과 main 합치기, 테스트·화면 실행 명령 | [#27](https://github.com/JJW000719/LG-CNS-KG-Project-2/pull/27) |
 | 2026-10-26 | 정답 폴더의 문서·판 목록 사본(eval/gold/team_documents_v0.json·team_policy_versions_v0.json)을 지우고, 정답지 빌드가 data/processed/의 정본을 읽게 바꿈. 정답 30문항 내용은 그대로 | (main 직접 반영) |
 | 2026-10-26 | 정답 빌드 스크립트·검수표의 '금융위 5세대 Q&A는 쓰지 않음' 문장을 10/23 채택(PR #25)에 맞게 고침. 정답 내용은 그대로 | (main 직접 반영) |

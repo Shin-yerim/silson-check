@@ -21,7 +21,7 @@ python schemas.py      # "문제 없음"이 나오면 준비 끝
 ## 변경 이력
 | 날짜 | 내용 | PR |
 |---|---|---|
-| 2026-10-26 | AGENTS.md를 지금 계획에 맞춤: '지금 계획'(최종 구현만, 화면→answer() 흐름, 확인 기준) 추가, 워크플로 페이지 대신 README를 읽게, 담당에 사람 이름·화면·연결, PR 확인과 main 합치기, 테스트·화면 실행 명령 | (이 PR) |
+| 2026-10-26 | AGENTS.md를 지금 계획에 맞춤: '지금 계획'(최종 구현만, 화면→answer() 흐름, 확인 기준) 추가, 워크플로 페이지 대신 README를 읽게, 담당에 사람 이름·화면·연결, PR 확인과 main 합치기, 테스트·화면 실행 명령 | [#27](https://github.com/JJW000719/LG-CNS-KG-Project-2/pull/27) |
 | 2026-10-26 | 정답 폴더의 문서·판 목록 사본(eval/gold/team_documents_v0.json·team_policy_versions_v0.json)을 지우고, 정답지 빌드가 data/processed/의 정본을 읽게 바꿈. 정답 30문항 내용은 그대로 | (main 직접 반영) |
 | 2026-10-26 | 정답 빌드 스크립트·검수표의 '금융위 5세대 Q&A는 쓰지 않음' 문장을 10/23 채택(PR #25)에 맞게 고침. 정답 내용은 그대로 | (main 직접 반영) |
 | 2026-10-26 | 계산: 7/1 이후 5세대 급여(관리급여) 도수치료를 금융위 5세대 Q&A 6번대로 '급여 통원'(NCALC_BENEFIT_OUTPATIENT + DOSU_MANAGED_BENEFIT, 금액은 계산 안 함)으로. 규칙표 줄 FSC_G5_MANAGED_BENEFIT(근거 Q&A PDF 4쪽)과 규칙 종류 covered_as_benefit 추가, 기준·안내 줄도 doc_ids에 판을 적으면 그 판에만 걸림. 4세대는 보험사 확인 그대로(정답 Q12). 화면에 보이는 사유·주의 문장에서 '(금융위 Q&A 2번)'·'(팀 README 주의 3)'·'(선택 확장)' 같은 근거 메모를 빼고, 5세대 급여 보상 문장에 '통원은 본인부담금의 95% 부담'을 넣음. 규칙 테스트를 정답 Q25 새 입력(치료=도수)에 맞추고 Q25를 정답 인수 테스트에 넣음 | [#25](https://github.com/JJW000719/LG-CNS-KG-Project-2/pull/25) |

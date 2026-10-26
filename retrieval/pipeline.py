@@ -118,6 +118,29 @@ def load_rules():
     return load_rule_table(RULES_PATH)
 
 
+@lru_cache(maxsize=1)
+def public_doc_generations() -> dict[str, frozenset[int]]:
+    """세대가 정해진 공개 기준 문서 → 근거로 쓸 수 있는 세대.
+
+    CONTRACT 4.1: 금융위 5세대 Q&A는 '5세대 설명 자료라 5세대에만 근거로 써요(10장 4번)'. 계약상 공개 기준 조각에는
+    세대 칸이 없어서(Chunk.generation은 약관만), 규칙표에서 읽는다: 그 문서를 근거로 든 규칙 줄의 적용 대상(doc_ids)이
+    모두 약관 판이면 그 판들의 세대에만 쓴다. 적용 대상이 기준 문서 자신이거나 규칙 줄이 없는 문서는 모든 세대에 쓴다.
+    """
+    versions = {v.doc_id: v.generation for v in load_versions()}
+    targets: dict[str, set[str]] = {}
+    for r in load_rules():
+        doc = load_documents().get(r.evidence.doc_id)
+        if doc is not None and doc.layer != "policy":
+            targets.setdefault(doc.doc_id, set()).update(r.doc_ids)
+    return {d: frozenset(versions[t] for t in ts) for d, ts in targets.items() if ts and all(t in versions for t in ts)}
+
+
+def fits_generation(doc_id: str, generation: int | None) -> bool:
+    """이 문서를 이 세대의 근거로 써도 되는지. 세대가 정해진 문서는 판을 모르면(generation=None) 쓰지 않는다."""
+    gens = public_doc_generations().get(doc_id)
+    return gens is None or generation in gens
+
+
 def select_version(cert, versions: list[PolicyVersion]) -> VersionPick:
     """판 고르기는 데이터 담당의 data/versions.py select_version()을 그대로 부른다(CONTRACT.md 3장 1단계)."""
     try:
@@ -1129,12 +1152,19 @@ def answer(user_input: UserInput, config: ExperimentConfig) -> Answer:
         public_candidates = search(query, doc_id, visit_date, public_config, embedding_model=EMBEDDING_MODEL)
     treatment_only = [t for item in user_input.visit.all_items()
                       for t in treatment_terms(item.treatment, calc_input.generation)]
+    # 세대가 정해진 공개 기준(금융위 5세대 Q&A)은 그 세대 진료에만 근거로 쓴다(CONTRACT 4.1). 실제 Q08(4세대 증식치료)에서
+    # 5세대 비중증 제외를 설명한 Q&A 2번이 '증식치료' 용어로 관련 있다고 뽑혀 ②에 인용됐다
+    gen = calc_input.generation
+    candidates = [r for r in candidates if fits_generation(r.doc_id, gen)]
+    if public_candidates is not None:
+        public_candidates = [r for r in public_candidates if fits_generation(r.doc_id, gen)]
     retrieved = select_evidence(candidates, chunk_map, calc, relevance, config.top_k, public_candidates,
                                 public_terms=treatment_only)
     f_doc, f_date, layers = filter_args(doc_id, visit_date, config)
     scope = SearchScope(
         reference_date=f_date, doc_id=f_doc, layers=layers,
-        doc_ids_searched=searched_doc_ids(doc_id, visit_date, config), top_k=config.top_k, retrieved=retrieved,
+        doc_ids_searched=[d for d in searched_doc_ids(doc_id, visit_date, config) if fits_generation(d, gen)],
+        top_k=config.top_k, retrieved=retrieved,
     )
 
     # 4-1. 단순 피로 목적이 확인 전이면 ③에 알리고 진단명을 되묻는다. '단순 피로였다면'의 결과도 계산 코드로 구해

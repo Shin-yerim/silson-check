@@ -785,6 +785,69 @@ class FatigueInputTest(unittest.TestCase):
             self.assertNotIn(P.FATIGUE_UNCONFIRMED, a.layers[2].text)
 
 
+class GenerationScopedDocTest(unittest.TestCase):
+    """CONTRACT 4.1: 금융위 5세대 Q&A는 5세대에만 근거로 쓴다. 실제 Q08(4세대 26.02 증식치료)의 ②에 Q&A 2번이 인용됐다."""
+
+    FSC_Q2 = "FSC_GEN5_QA_2605-p002-02"  # 2번: 5세대 비중증 근골격계 제외(증식치료·도수치료 등)
+
+    def setUp(self):
+        use_fake_embedding(self)
+        for p in [patch.object(P, "EMBEDDING_MODEL", FAKE), patch.object(P, "_call_llm", FakeLLM())]:
+            p.start()
+            self.addCleanup(p.stop)
+        self.gold = gold_items()
+        self.cm = {c.chunk_id: c for c in S.load_chunks()}
+
+    def test_scope_comes_from_rule_table(self):
+        scoped = P.public_doc_generations()
+        self.assertEqual(scoped, {"FSC_GEN5_QA_2605": frozenset({5})})   # 규칙표 FSC_G5_MANAGED_BENEFIT의 적용 판 = 5세대
+        self.assertTrue(P.fits_generation("FSC_GEN5_QA_2605", 5))
+        self.assertFalse(P.fits_generation("FSC_GEN5_QA_2605", 4))
+        self.assertFalse(P.fits_generation("FSC_GEN5_QA_2605", None))    # 판을 모르면 세대 전용 문서는 쓰지 않음
+        for doc in ("FSS_ESWT_2607", "FSS_MANUAL_2601", "MOHW_MANUAL_QA_2607", "FSS_CASE_157"):
+            self.assertTrue(P.fits_generation(doc, 4) and P.fits_generation(doc, 5) and P.fits_generation(doc, None), doc)
+
+    def answer_with_fsc_candidate(self, gid):
+        """search()가 금융위 Q&A 2번을 공개 기준 후보 1순위로 돌려줄 때(실제 Q08 검색 결과)의 answer()."""
+        real_search = S.search
+        c = self.cm[self.FSC_Q2]
+        fsc = RetrievedChunk(rank=1, chunk_id=c.chunk_id, doc_id=c.doc_id, layer=c.layer, page_pdf=c.page_pdf)
+
+        def fake_search(query, doc_id, visit_date, config, **kw):
+            rs = real_search(query, doc_id, visit_date, config, **kw)
+            return [fsc] + [r.model_copy(update={"rank": r.rank + 1}) for r in rs if r.chunk_id != fsc.chunk_id]
+
+        real_select = P.select_evidence
+        self.public_pool = []
+
+        def spy_select(candidates, chunk_map, calc, terms, k, public_candidates=None, **kw):
+            self.public_pool = [r.chunk_id for r in (public_candidates or [])]
+            return real_select(candidates, chunk_map, calc, terms, k, public_candidates, **kw)
+
+        with patch.object(P, "search", fake_search), patch.object(P, "select_evidence", spy_select):
+            return P.answer(self.gold[gid].input, FINAL)
+
+    def test_gen4_does_not_cite_gen5_qa(self):
+        a = self.answer_with_fsc_candidate("Q08")  # 4세대 26.02 증식치료
+        self.assertEqual(a.doc_id, "KB_4G_2602")
+        self.assertNotIn(self.FSC_Q2, self.public_pool)                          # 근거 후보에서 빠짐
+        self.assertNotIn(self.FSC_Q2, [r.chunk_id for r in a.search_scope.retrieved])
+        self.assertFalse(any(c.doc_id == "FSC_GEN5_QA_2605" for l in a.layers for c in l.citations))
+        self.assertTrue(self.public_pool)                                         # 다른 공개 기준 후보는 남음
+        self.assertNotIn("FSC_GEN5_QA_2605", a.search_scope.doc_ids_searched)
+        self.assertIn("FSS_MANUAL_2601", a.search_scope.doc_ids_searched)       # 다른 공개 기준은 그대로
+        self.assertEqual((a.shown_status, a.shown_amount_krw), ("computed", 140000))
+
+    def test_gen5_keeps_gen5_qa(self):
+        """5세대에서는 금융위 Q&A가 근거 후보로 그대로 넘어간다. 최종 근거로 뽑힐지는 기존 근거 고르기(계산 근거 쪽 우선)가
+        정한다(Q14는 계산 근거인 복지부 안내가 먼저라 실제 출력에서도 복지부를 인용했다)."""
+        a = self.answer_with_fsc_candidate("Q14")  # 5세대 비중증 도수치료
+        self.assertEqual(a.doc_id, "KB_5G_2607")
+        self.assertEqual(self.public_pool[0], self.FSC_Q2)
+        self.assertIn("FSC_GEN5_QA_2605", a.search_scope.doc_ids_searched)
+        self.assertEqual((a.shown_status, a.calc.reason), ("not_covered", "NC_GEN5_NONSEVERE_EXCLUDED"))
+
+
 class GuardInFlowTest(unittest.TestCase):
 
     def setUp(self):

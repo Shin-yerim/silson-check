@@ -551,7 +551,6 @@ class UserInput(Record):
     history: list[HistoryItem] | None = Field(None, description="None = 모름, [] = 이전 치료 없음")
     pii_masked: bool = Field(False, description="question·disease_text의 개인정보를 가렸는지(mask_pii). 흐름은 True인 입력만 LLM에 보낸다. 정답은 합성 입력이라 True")
     filled_from_text: list[str] = Field(default_factory=list, description="양식이 아니라 질문 문장에서 뽑아(ExtractedInput) 채운 칸 이름. 예: ['visit.treatment', 'visit.cost_krw']. 화면이 '이렇게 이해했어요'로 보여 준 뒤에만 채운다")
-    off_topic: bool = Field(False, description="사용자가 확인한 '실손 보험금 질문이 아님'(ExtractedInput.off_topic). True면 answer()가 판 고르기·계산·검색·LLM 없이 out_of_scope(OOS_TOPIC)로 답한다. 문장에서 뽑아 채웠으면 filled_from_text에 'off_topic'")
 
 
 class VersionPick(Record):
@@ -803,7 +802,8 @@ class ExtractedInput(Record):
     OpenAI strict 모드에 맞게 기본값 없이 모든 칸이 필수다. 뽑은 값은 화면이 '이렇게 이해했어요'로 보여 주고
     사용자가 확인한 뒤에만 UserInput에 채우며, 채운 칸 이름을 UserInput.filled_from_text에 남긴다.
     세대·판은 뽑지 않는다(증권으로만 정한다). 금액을 계산하지도 않는다.
-    질병 코드(disease)와 주제 밖 표시(off_topic)도 화면이 확인한 뒤에만 쓴다. 애매하면 null·false로 두어 화면이 묻게 한다.
+    질병 코드(disease)도 화면이 확인한 뒤에만 쓴다. 애매하면 null로 두어 화면이 묻게 한다.
+    주제 밖 질문(OOS_TOPIC)은 여기서 뽑지 않는다. answer()가 질문 문장으로 판정한다(CONTRACT 10장 22번).
     """
 
     treatment: TreatmentCode | None = Field(description="질문에 적힌 치료. 없으면 null")
@@ -819,7 +819,6 @@ class ExtractedInput(Record):
     contract_date_text: str | None = Field(description="가입 시기를 적은 말 그대로. 예: '작년 3월'. 없으면 null")
     history_text: str | None = Field(description="이전 치료 횟수·날짜를 적은 말 그대로. 예: '올해 3번째'. 없으면 null")
     mentions_inpatient: bool = Field(description="입원 이야기면 true")
-    off_topic: bool = Field(description="실손의료비 보험금(통원 치료비 보상)과 상관없는 질문이면 true. 예: 운전자보험 벌금·자동차보험·암 진단금 같은 다른 보험 상품이나 담보, 보험과 무관한 내용. 입원 이야기는 mentions_inpatient로만 표시한다")
 
 
 # ---------------------------------------------------------------------------
@@ -1441,7 +1440,7 @@ def build_examples() -> dict[str, BaseModel]:
     ex["extracted_input"] = ExtractedInput(
         treatment="eswt", visit_date_text="9월", cost_krw=120000, billing_category=None, body_parts=[], disease_text=None,
         disease=None, severity_text=None, facility_text=None, insurer_text=None, contract_date_text="2026년 3월",
-        history_text="올해 3번째", mentions_inpatient=False, off_topic=False,
+        history_text="올해 3번째", mentions_inpatient=False,
     )
     ex["user_input_from_text"] = UserInput(
         question="어깨 체외충격파 12만원 냈어요. 실손으로 얼마 나와요?", certificate=cert,

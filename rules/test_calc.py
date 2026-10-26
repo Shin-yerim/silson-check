@@ -234,6 +234,21 @@ class InputConditionTest(unittest.TestCase):
     def test_version_unknown_asks_certificate(self):
         self.assert_status(self.q10.model_copy(update={"doc_id": None, "generation": None}), "needs_input", ask="ASK_CERTIFICATE")
 
+    def test_version_unknown_collects_version_free_asks(self):
+        """증권이 없어도 판과 무관하게 정할 수 있는 되묻기는 함께 돌려준다(정답 Q25, 되묻기 모으기 10/23 결정):
+        입원/통원, 시행일(7/1)이 걸린 치료의 진료일, 어느 지원 판에서든 횟수를 세는 치료의 이력. 영수증 칸·비용은 묻지 않는다."""
+        q25 = calc_input_from_gold(self.gold["Q25"], self.generations)  # 증권·진료 칸이 모두 비어 있음
+        r = calculate(vary(q25, treatment="manual_therapy"), self.rules)  # 정답 입력은 치료가 비어 있어 넣어 본다(평가 담당에 제안)
+        self.assertEqual((r.amount_status, r.amount_krw), ("needs_input", None))
+        self.assertEqual(r.ask_back, ["ASK_CERTIFICATE", "ASK_VISIT_TYPE", "ASK_VISIT_DATE", "ASK_HISTORY"])
+
+    def test_version_unknown_does_not_ask_what_may_not_matter(self):
+        """치료를 모르면 진료일·이력이 필요한지 정할 수 없어 묻지 않는다. 일반 통원은 시행일 있는 줄도, 이력 없이 못 하는 계산도 없다."""
+        q25 = calc_input_from_gold(self.gold["Q25"], self.generations)
+        self.assertEqual(calculate(q25, self.rules).ask_back, ["ASK_CERTIFICATE", "ASK_VISIT_TYPE", "ASK_TREATMENT"])
+        general = vary(self.q10, visit_date=None).model_copy(update={"doc_id": None, "generation": None, "history": None})
+        self.assertEqual(calculate(general, self.rules).ask_back, ["ASK_CERTIFICATE"])
+
     def test_inpatient_out_of_scope(self):
         self.assert_status(vary(self.q10, visit_type="inpatient"), "out_of_scope", "OOS_INPATIENT")
 
@@ -370,6 +385,24 @@ class HistoryCountTest(unittest.TestCase):
         """연 100회에 한참 못 미치면 그대로 계산(전에는 이력이 오면 멈췄다)."""
         r = self.run_hist(self.q10, [HistoryItem(date=date(2026, 4, 1), treatment="outpatient_general", paid_krw=10000)])
         self.assertEqual((r.amount_status, r.amount_krw), ("computed", 70000))
+
+    def test_managed_dosu_fiscal_year_counter(self):
+        """복지부 관리급여 도수 연간 횟수도 현황으로 낸다(정답 Q24, 답변 ②층). 2026년은 시행일 7/1~12/31,
+        12/1 진료 전 급여 도수 15회 / 연 15회(복지부 Q11)."""
+        r = calculate(calc_input_from_gold(self.gold["Q24"], self.generations), self.rules)
+        mohw = [(c.counter_group, c.period, c.period_start, c.period_end, c.used_count, c.count_limit) for c in r.counters]
+        self.assertEqual(mohw, [("MOHW_DOSU", "fiscal_year", date(2026, 7, 1), date(2026, 12, 31), 15, 15)])
+        self.assertIn("DOSU_MANAGED_LIMIT", r.warnings)
+
+    def test_managed_dosu_next_year_from_jan_1(self):
+        """2027년부터는 1/1이 시행일보다 늦어 기간이 1/1~12/31. 2026년 15회와 비급여 도수는 세지 않는다: 1회 / 연 15회."""
+        q24 = calc_input_from_gold(self.gold["Q24"], self.generations)
+        hist = q24.history + [HistoryItem(date=date(2027, 1, 11), treatment="manual_therapy", billing_category="benefit"),
+                              HistoryItem(date=date(2027, 1, 18), treatment="manual_therapy", billing_category="nonbenefit")]
+        r = calculate(vary(q24, visit_date=date(2027, 2, 1)).model_copy(update={"history": hist}), self.rules)
+        mohw = [(c.period_start, c.period_end, c.used_count, c.count_limit) for c in r.counters]
+        self.assertEqual(mohw, [(date(2027, 1, 1), date(2027, 12, 31), 1, 15)])
+        self.assertNotIn("DOSU_MANAGED_LIMIT", r.warnings)
 
 
 class SameDayItemsTest(unittest.TestCase):

@@ -195,6 +195,18 @@ class PipelineTest(unittest.TestCase):
         for gid, g in self.gold.items():  # 정답 30문항 중 범위 밖 주제는 Q28 하나
             self.assertEqual(P.out_of_topic(g.input.question), gid == "Q28", gid)
 
+    def test_out_of_topic_boundary_cases(self):
+        """10/26 보강: 목록 밖 사고 배상(합의금 등), '청구'가 든 다른 상품 질문, 계약·상품 질문(보험료·해지·가입 권유)."""
+        for q in ("교통사고 합의금은 얼마예요?", "교통사고 합의금 청구하면 얼마 받아요?", "휴업손해 위자료는 얼마나 나와요?",
+                  "자동차보험 대인 보상 한도가 어떻게 돼요?", "운전자보험 벌금 청구는 어떻게 해요?",
+                  "종신보험 사망보험금 청구 서류가 뭐예요?", "실손 보험료가 내년에 얼마나 올라요?",
+                  "실손 해지하면 환급금 있어요?", "어떤 보험에 가입하는 게 좋을까요?"):
+            self.assertTrue(P.out_of_topic(q), q)
+        for q in ("교통사고로 다쳐서 치료받았는데 실손 되나요?", "교통사고 합의 끝났는데 병원 치료비는 실손으로 되나요?",
+                  "도수치료 받으면 내년 보험료 오르나요?", "실손 청구는 어떻게 해요?", "얼마 받을 수 있어요?",
+                  "영수증에 급여로 찍혀 있는데 청구하면 얼마예요?", "2019년에 가입한 실손인데 도수치료 받으면 얼마 나와요?"):
+            self.assertFalse(P.out_of_topic(q), q)  # 실손·치료 맥락이 있거나 주제를 모르면 계산·되묻기로
+
     def test_calc_not_supported_is_not_converted(self):
         # 아직 계산하지 않는 범위의 예: 같은 날 치료가 다른 항목(일반 외래 + 체외충격파). 정답 30문항에는 이제 이런 문항이 없다
         # (rules/same-day-items에서 Q13이 not_covered로 계산되도록 바뀜).
@@ -726,6 +738,51 @@ class FatigueInputTest(unittest.TestCase):
             self.assertEqual((a.shown_status, a.calc.reason), ("not_covered", "NC_POLICY_EXCLUSION"))
             self.assertNotIn(P.FATIGUE_UNCONFIRMED, a.layers[2].text)
             self.assertNotIn("ASK_DISEASE", a.ask_back)
+
+    def q17_with(self, disease):
+        """정답 Q17(6/20 비급여 도수, '피로 풀려고')에 비용 8만 원을 넣고 질환 칸만 바꾼 합성 입력."""
+        q17 = self.gold["Q17"].input
+        return q17.model_copy(update={"visit": q17.visit.model_copy(update={"disease": disease, "cost_krw": 80000})})
+
+    @unittest.skipUnless(V04, "약속 v0.4(PR #17) 병합 뒤에 확인")
+    def test_unconfirmed_fatigue_amount_is_conditional(self):
+        """10/26: 화면에서 '모르겠어요'면 50,000원이 확정처럼 보였다. 상태·금액은 calculate() 그대로 두고,
+        ①은 '질환 치료라면 50,000원 / 단순 피로였다면 보상하지 않음'을 둘 다 계산 코드 결과로 말한다."""
+        llm = FakeLLM(layers=[DraftLayer(layer="policy_amount", text="이번 도수치료는 보장됩니다. 3대비급여 표가 근거예요.",
+                                         source_ids=[])])
+        with patch.object(P, "_call_llm", llm):
+            ui = self.q17_with(None)
+            a = P.answer(ui, FINAL)
+        expected = PipelineTest.direct_calc(self, ui)
+        self.assertEqual((a.shown_status, a.shown_amount_krw), (expected.amount_status, expected.amount_krw))
+        self.assertEqual((a.shown_status, a.shown_amount_krw), ("computed", 50000))  # 금액을 덮어쓰지 않음
+        policy = a.layers[0].text
+        self.assertTrue(policy.startswith("치료 목적이 확인되지 않아 보상 여부를 아직 정하지 않았어요."))
+        self.assertIn("진단받은 질환·통증 치료였다면 약관상 예상 금액은 50,000원이에요.", policy)
+        self.assertIn("단순한 피로를 풀려는 치료였다면 약관의 '보상하지 않는 사항'이라 보상하지 않아요.", policy)
+        self.assertNotIn("약관상 예상 금액은 50,000원이에요.\n", policy)        # 조건 없는 단정 문장이 없음
+        self.assertNotIn("보장됩니다", policy)                                     # LLM의 보장 단정은 뺌
+        self.assertIn("3대비급여 표가 근거예요.", policy)
+        self.assertTrue(any(c.page_pdf in (83, 84) and c.doc_id == "KB_4G_2602" for c in a.layers[0].citations))  # 면책 조항
+        self.assertIn("ASK_DISEASE", a.ask_back)
+        self.assertIn(P.FATIGUE_UNCONFIRMED, a.layers[2].text)
+        self.assertIn("[확인 전 조건]", llm.calls[-1][1])
+
+    @unittest.skipUnless(V04, "약속 v0.4(PR #17) 병합 뒤에 확인")
+    def test_confirmed_conditions_keep_normal_answer(self):
+        """조건 충족(단순 피로) → not_covered, 불충족(질환 치료 확인) → 기존 금액 답변 그대로. 둘 다 확인 안내·되묻기 없음."""
+        llm = FakeLLM(layers=[DraftLayer(layer="policy_amount", text="이번 도수치료는 보장됩니다.", source_ids=[])])
+        with patch.object(P, "_call_llm", llm):
+            yes = P.answer(self.q17_with("simple_fatigue"), FINAL)
+            no = P.answer(self.q17_with("other"), FINAL)
+        self.assertEqual((yes.shown_status, yes.calc.reason), ("not_covered", "NC_POLICY_EXCLUSION"))
+        self.assertEqual((no.shown_status, no.shown_amount_krw), ("computed", 50000))
+        self.assertTrue(no.layers[0].text.startswith("약관상 예상 금액은 50,000원이에요."))
+        self.assertIn("이번 도수치료는 보장됩니다.", no.layers[0].text)          # 확인된 계산이면 LLM 보장 문장을 남김
+        self.assertNotIn("[확인 전 조건]", llm.calls[-1][1])
+        for a in (yes, no):
+            self.assertNotIn("ASK_DISEASE", a.ask_back)
+            self.assertNotIn(P.FATIGUE_UNCONFIRMED, a.layers[2].text)
 
 
 class GuardInFlowTest(unittest.TestCase):

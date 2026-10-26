@@ -52,7 +52,8 @@ EMBEDDING_MODEL = SERVICE_EMBEDDING  # 검색 임베딩 (ExperimentConfig에 칸
 # 계산 설명은 코드(formula_text)가 만들고, LLM은 계산을 다시 설명하지 않는다.
 # v5 (PR #17 이력 세기 연결): 횟수·기간 현황(counters)도 코드가 층별로 보여 준다. LLM은 횟수를 새로 세지 않고,
 # 금감원·복지부 기준의 횟수 초과를 약관상 지급 거절로 말하지 않는다.
-PROMPT_VERSION = "v5"
+# v6 (10/26 단순 피로 '모르겠어요'): 보상 여부를 가르는 조건이 확인 전이면 [확인 전 조건]을 주고, 보장도 거절도 단정하지 않게 한다.
+PROMPT_VERSION = "v6"
 
 SUPPORT_SCOPE = "실손Check는 KB손해보험 4세대(24.01·26.02판)·5세대(26.07판) 실손의 통원 치료만 안내해요."
 NO_PUBLIC_CAUTION = "찾아본 공개 기준(금감원 기준·정부 안내·분쟁 사례)에서 이번 진료에 해당하는 주의점은 확인하지 못했어요."
@@ -84,6 +85,7 @@ SYSTEM_PROMPT = """\
   계산하지 말고, 적힌 숫자 말고 다른 횟수를 쓰지 않아요.
 - 금감원 기준·복지부 안내의 횟수(예: 체외충격파 부위당 횟수, 관리급여 도수 횟수)는 약관상 지급 조건이 아니에요.
   ②에서 주의점으로만 말하고, 그 기준을 넘었다고 보험금이 지급되지 않는다고 단정하지 않아요.
+- [확인 전 조건]이 있으면 그 조건에 따라 보상 여부가 달라져요. 보장된다거나 보상되지 않는다고 단정하지 않아요.
 - 근거가 필요한 문장 끝에는 근거로 쓴 검색 결과 번호를 [2]처럼 적고, 같은 번호를 그 층의 source_ids에도 넣어요.
   쪽 번호는 직접 쓰지 않아요. 화면이 번호를 문서 이름과 쪽으로 바꿔 보여 줘요.
 - 질문과 관계없는 검색 결과는 근거로 쓰지 않아요. 맞는 근거가 없으면 번호를 붙이지 않아요.
@@ -377,11 +379,16 @@ def _visit_limit_note(calc: CalcResult, user_input: UserInput | None, rules) -> 
     return f"이전 통원 {noun}를 몰라 약관의 연 {row.value}{unit} 통원 한도는 반영하지 않았어요."
 
 
-def amount_text(calc: CalcResult, user_input: UserInput | None = None) -> str:
+def amount_text(calc: CalcResult, user_input: UserInput | None = None, fatigue_alt: CalcResult | None = None) -> str:
+    """① 금액 문장. fatigue_alt(단순 피로 확인 전, 단순 피로로 둔 calculate() 결과)가 있으면 금액을 조건으로 말한다."""
     rules = load_rules()
     lines = []
-    if calc.amount_status == "computed":
+    conditional = fatigue_conditional_text(calc, fatigue_alt) if fatigue_alt is not None else None
+    if conditional:
+        lines.append(conditional)
+    elif calc.amount_status == "computed":
         lines.append(f"약관상 예상 금액은 {calc.amount_krw:,}원이에요.")
+    if calc.amount_status == "computed":
         if calc.formula:
             lines.append(f"계산: {calc.formula}")
             explained = formula_text(calc, rules, user_input.visit if user_input else None)
@@ -548,15 +555,18 @@ _INTERNAL_CODE_RE = re.compile(r"\b(computed|needs_input|not_covered|not_calcula
                                r"|\b(ASK|NC|OOS|NCALC|WH|POLICY|FSS|DOSU|MANAGED)_[A-Z0-9_]+")
 
 
-def drop_status_conflicts(text: str, calc: CalcResult) -> tuple[str, list[str]]:
-    """계산 상태와 어긋나거나(computed가 아닌데 보장 단정), 정보를 직접 묻거나, 내부 코드가 보이는 LLM 문장을 뺀다."""
+def drop_status_conflicts(text: str, calc: CalcResult, condition_unconfirmed: bool = False) -> tuple[str, list[str]]:
+    """계산 상태와 어긋나거나(computed가 아닌데 보장 단정), 정보를 직접 묻거나, 내부 코드가 보이는 LLM 문장을 뺀다.
+
+    condition_unconfirmed: 보상 여부를 가르는 조건(단순 피로 여부)이 확인 전. 금액이 계산됐어도 보장을 단정하지 않는다.
+    """
     kept, dropped = [], []
     for sentence in re.split(r"(?<=[.!?])\s+|\n+", text):
         if not sentence.strip():
             continue
         if _INTERNAL_CODE_RE.search(sentence):
             dropped.append(f"[내부 코드] {sentence}")
-        elif calc.amount_status != "computed" and _AFFIRM_COVERED_RE.search(sentence):
+        elif (calc.amount_status != "computed" or condition_unconfirmed) and _AFFIRM_COVERED_RE.search(sentence):
             dropped.append(f"[상태와 어긋남] {sentence}")
         elif calc.amount_status not in ("not_covered", "out_of_scope") and _DENY_RE.search(sentence):
             # 계산은 보상 안 됨이 아닌데 지급되지 않는다고 단정 (예: 금감원 횟수 초과를 약관상 거절로 말함)
@@ -648,7 +658,7 @@ def render_citation_markers(text: str, retrieved: list[RetrievedChunk], chunk_ma
 # ---------------------------------------------------------------------------
 
 def build_user_prompt(user_input: UserInput, calc: CalcResult, retrieved: list[RetrievedChunk], chunk_map: dict,
-                      doc_id: str | None) -> str:
+                      doc_id: str | None, unconfirmed: list[str] | None = None) -> str:
     visit = user_input.visit.model_dump(mode="json", exclude_none=True)
     calc_view = {
         "amount_status": calc.amount_status,
@@ -671,6 +681,10 @@ def build_user_prompt(user_input: UserInput, calc: CalcResult, retrieved: list[R
         "[약관 판]", doc_id or "모름(판을 고르지 못함)", "",
         "[진료 정보]", json.dumps(visit, ensure_ascii=False), "",
         "[계산 결과]", json.dumps(calc_view, ensure_ascii=False), "",
+    ]
+    if unconfirmed:
+        lines += ["[확인 전 조건]", *unconfirmed, ""]
+    lines += [
         "[검색 결과]",
     ]
     if not retrieved:
@@ -870,20 +884,55 @@ FATIGUE_AMBIGUOUS = ("질문에 피로 이야기가 있지만 통증·진단 같
                      "판단하지 않았어요. 단순한 피로·권태로 업무나 일상생활에 지장이 없는 경우는 약관상 보상하지 않는 사항이에요.")
 
 
-def fatigue_note(user_input: UserInput, calc: CalcResult) -> tuple[str | None, list[str]]:
-    """③에 붙일 단순 피로 확인 문장과 더할 되묻기. 계산이 이미 단순 피로로 판정했으면(질환 코드 확인됨) 붙이지 않는다.
+def fatigue_unconfirmed(user_input: UserInput, calc: CalcResult) -> FatigueSignal | None:
+    """단순 피로 여부가 확인 전인지. 질문·질환명에 피로 신호가 있고 질환 칸이 빈 항목이 있으면 그 신호를 돌려준다.
 
-    상태·금액은 바꾸지 않는다. 질환을 모르면 ASK_DISEASE(진단명)를 되묻기에 더한다.
-    이미 다른 사유로 보상 안 됨·범위 밖이면 피로 여부가 결과를 바꾸지 않아 붙이지 않는다.
+    - 질환 칸이 모두 채워져 있으면(단순 피로든 진단받은 질환이든) 확인된 것으로 본다. 화면의 치료 목적 칸·피로 확인이 채운다
+    - 이미 다른 사유로 보상 안 됨·범위 밖이면 피로 여부가 결과를 바꾸지 않아 None
+    - '피로'라는 말만으로 면책하지 않는다. 판정은 calculate()가 질환 코드로만 한다
     """
     items = user_input.visit.all_items()
-    if any(it.disease == FATIGUE_CODE for it in items) or calc.amount_status in ("not_covered", "out_of_scope"):
-        return None, []
-    signal = fatigue_signal(user_input.question, *(it.disease_text for it in items))
+    if calc.amount_status in ("not_covered", "out_of_scope") or all(it.disease is not None for it in items):
+        return None
+    return fatigue_signal(user_input.question, *(it.disease_text for it in items))
+
+
+def fatigue_alternative(calc_input: CalcInput, rules) -> CalcResult | None:
+    """질환 칸이 빈 항목을 단순 피로로 두었을 때의 calculate() 결과. 확인 전 답변이 '단순 피로였다면'의 결과를 LLM이 아니라
+    계산 코드로 말하게 한다. 약속 v0.4 전이거나 계산이 멈추면 None."""
+    if FATIGUE_CODE not in get_args(DiseaseCode):
+        return None
+    v = calc_input.visit
+    items = [it.model_copy(update={"disease": FATIGUE_CODE}) if it.disease is None else it for it in (v.items or [])]
+    visit = v.model_copy(update={"disease": v.disease or FATIGUE_CODE, "items": items if v.items is not None else None})
+    try:
+        from rules.calc import CalcNotSupported, RuleTableError
+        return calculate(calc_input.model_copy(update={"visit": visit}), rules)
+    except (CalcNotSupported, RuleTableError):
+        return None
+
+
+def fatigue_note(user_input: UserInput, calc: CalcResult) -> tuple[str | None, list[str]]:
+    """③에 붙일 단순 피로 확인 문장과 더할 되묻기. 확인 전(fatigue_unconfirmed)일 때만.
+
+    상태·금액은 바꾸지 않는다. 질환을 모르면 ASK_DISEASE(진단명)를 되묻기에 더한다.
+    """
+    signal = fatigue_unconfirmed(user_input, calc)
     if signal is None:
         return None, []
-    asks = ["ASK_DISEASE"] if any(it.disease is None for it in items) and "ASK_DISEASE" not in calc.ask_back else []
+    asks = ["ASK_DISEASE"] if "ASK_DISEASE" not in calc.ask_back else []
     return (FATIGUE_UNCONFIRMED if signal.kind == "suggest" else FATIGUE_AMBIGUOUS), asks
+
+
+def fatigue_conditional_text(calc: CalcResult, alt: CalcResult) -> str | None:
+    """확인 전 금액 문장. 계산 결과(질환·통증 치료 가정)와 단순 피로 가정 결과를 둘 다 조건으로 말한다. 둘 다 calculate() 결과."""
+    if calc.amount_status != "computed" or alt.amount_status != "not_covered":
+        return None
+    why = ("약관의 '보상하지 않는 사항'이라 보상하지 않아요" if alt.reason == "NC_POLICY_EXCLUSION"
+           else f"보상하지 않아요({REASON_INFO[alt.reason][1]})" if alt.reason else "보상하지 않아요")
+    return (f"치료 목적이 확인되지 않아 보상 여부를 아직 정하지 않았어요. 진단받은 질환·통증 치료였다면 약관상 예상 금액은 "
+            f"{calc.amount_krw:,}원이에요. 진단 없이 단순한 피로를 풀려는 치료였다면 {why}. "
+            f"아래 계산은 질환·통증 치료일 때의 계산이에요.")
 
 
 # ---------------------------------------------------------------------------
@@ -898,18 +947,32 @@ _OTHER_PRODUCT_RE = re.compile(
     r"운전자\s*보험|자동차\s*보험|암\s*보험|종신\s*보험|생명\s*보험|정기\s*보험|연금\s*보험|저축\s*보험|변액|"
     r"화재\s*보험|여행자?\s*보험|치아\s*보험|펫\s*보험|반려\s*동물\s*보험|간병\s*보험|치매\s*보험|배상\s*책임\s*보험|"
     r"벌금\s*(담보|보장|특약)?|교통사고\s*처리\s*지원금|변호사\s*(선임\s*)?비용|면허\s*(정지|취소)\s*위로금|"
-    r"(암|뇌졸중|뇌혈관|심근경색|허혈성)\s*진단(금|비)|사망\s*보험금|해지\s*환급금|만기\s*환급금"
+    r"(암|뇌졸중|뇌혈관|심근경색|허혈성)\s*진단(금|비)|사망\s*보험금|해지\s*환급금|만기\s*환급금|"
+    # 사고 배상·합의(실손이 아니라 상대방·자동차보험이 주는 돈). 10/26: '교통사고 합의금은 얼마예요?'를 놓쳤다
+    r"합의금|형사\s*합의|위자료|휴업\s*손해|과실\s*비율|대인\s*(배상|보상)?|대물\s*(배상|보상)?"
 )
-# 실손 질문이라는 표시. 하나라도 있으면 범위 밖으로 보지 않는다(실손 계산·검색이 판단한다)
-_SILSON_CONTEXT_RE = re.compile(
-    r"실손|실비|의료비|진료비|치료비|병원비|약값|약국|통원|외래|입원|진료|치료|처방|수술|검사|"
-    r"도수|체외충격파|증식|주사|MRI|엠알아이|비급여|급여|공제|청구"
+# 실손·의료비 맥락. 있으면 다른 상품 말이 있어도 실손 질문으로 계산한다('자동차보험으로 치료받았는데 실손도 되나요?').
+# '청구'·'급여'·'공제'처럼 어느 보험에나 쓰는 말은 넣지 않는다: '운전자보험 벌금 청구'를 실손 질문으로 잘못 봤다(10/26)
+_TREATMENT_CONTEXT = (r"의료비|진료비|치료비|병원비|약값|약국|통원|외래|입원|진료|치료|처방|수술|검사|"
+                      r"도수|체외충격파|증식|주사|MRI|엠알아이|비급여|급여\s*(칸|로\s*찍)")
+_SILSON_CONTEXT_RE = re.compile(r"실손|실비|" + _TREATMENT_CONTEXT)
+_TREATMENT_CONTEXT_RE = re.compile(_TREATMENT_CONTEXT)
+# 보험금 계산이 아닌 계약·상품 질문(보험료·갱신·해지 환급·가입 권유·대출). '실손'이란 말이 있어도 치료·진료 맥락이 없으면 범위 밖
+_NON_CLAIM_RE = re.compile(
+    r"보험료|갱신|해지|환급금?|약관\s*대출|보험\s*계약\s*대출|"
+    r"가입\s*(하는\s*게|할까|해야|하려|추천|권유|해도)|보험\s*추천|설계사|어떤\s*보험"
 )
 
 
 def out_of_topic(question: str) -> bool:
-    """실손이 아닌 보험상품 자체에 관한 질문인지. 다른 상품 말이 있고 실손 맥락이 전혀 없을 때만 True."""
-    return bool(_OTHER_PRODUCT_RE.search(question)) and not _SILSON_CONTEXT_RE.search(question)
+    """보험금 계산 범위 밖 질문인지. 두 경우만 True이고, 그 밖에는 실손 계산·되묻기로 넘긴다.
+
+    1. 다른 보험상품·그 상품의 담보·사고 배상(합의금 등)을 말하고, 실손·의료비 맥락이 없음
+    2. 보험료·해지 환급·가입 권유처럼 계약·상품 질문이고, 치료·진료 맥락이 없음('실손 보험료'도 범위 밖)
+    """
+    if _OTHER_PRODUCT_RE.search(question) and not _SILSON_CONTEXT_RE.search(question):
+        return True
+    return bool(_NON_CLAIM_RE.search(question)) and not _TREATMENT_CONTEXT_RE.search(question)
 
 
 # ---------------------------------------------------------------------------
@@ -925,7 +988,8 @@ def _scope_text(scope: SearchScope) -> str:
 def assemble_layers(draft: AnswerDraft | None, calc: CalcResult, retrieved: list[RetrievedChunk], chunk_map: dict,
                     scope: SearchScope, allowed: set[int], years: set[int] | None = None,
                     counts: set[int] | None = None, user_input: UserInput | None = None,
-                    unknown_notes: list[str] | None = None) -> tuple[list[AnswerLayer], list[str]]:
+                    unknown_notes: list[str] | None = None,
+                    fatigue_alt: CalcResult | None = None) -> tuple[list[AnswerLayer], list[str]]:
     """3층을 만든다. 금액·횟수 현황·주의 코드 문장은 코드가, 설명은 LLM이. 세 층은 언제나 모두 나온다.
 
     - LLM 문장의 쪽 표기는 지우고 [n]을 실제 검색 조각의 문서·쪽으로 바꾼다. 인용(Citation)도 그 조각으로만 만든다.
@@ -933,8 +997,11 @@ def assemble_layers(draft: AnswerDraft | None, calc: CalcResult, retrieved: list
     - ②의 LLM 문장은 약관이 아닌 검색 결과를 근거로 할 때만 남긴다(약관 내용을 ②에 넣지 않게).
     - ①에 금감원·복지부 기준을 말한 문장, ②에서 금감원 기준으로 지급 거절을 단정한 문장은 뺀다.
     - unknown_notes: 코드가 ③에 붙이는 확인 문장(예: 단순 피로 목적 확인)
+    - fatigue_alt: 단순 피로 확인 전이면 단순 피로로 둔 calculate() 결과. ①이 금액을 조건으로 말하고 면책 조항 근거를 함께
+      인용하며, LLM 문장은 보장도 거절도 단정하지 않게 한다
     """
 
+    condition_unconfirmed = fatigue_alt is not None and fatigue_conditional_text(calc, fatigue_alt) is not None
     llm_text: dict[str, list[str]] = {"policy_amount": [], "public_caution": [], "unknown": []}
     llm_cites: dict[str, list[Citation]] = {k: [] for k in llm_text}
     dropped: list[str] = []
@@ -957,7 +1024,7 @@ def assemble_layers(draft: AnswerDraft | None, calc: CalcResult, retrieved: list
             dropped += recalculated
         text, mixed = drop_layer_mixing(layer.layer, text)
         dropped += mixed
-        text, conflicts = drop_status_conflicts(text, calc)
+        text, conflicts = drop_status_conflicts(text, calc, condition_unconfirmed)
         dropped += conflicts
         text, bad = drop_unsupported_amounts(text, allowed, years, counts)
         dropped += bad
@@ -966,6 +1033,8 @@ def assemble_layers(draft: AnswerDraft | None, calc: CalcResult, retrieved: list
         llm_cites[layer.layer] += [citation_from_retrieved(retrieved[i - 1], chunk_map) for i in ids]
 
     calc_cites = [citation_from_evidence(e) for e in calc.evidence]
+    if condition_unconfirmed:  # '단순 피로였다면 보상하지 않음'의 근거(면책 조항)도 ①에 인용한다
+        calc_cites += [citation_from_evidence(e) for e in fatigue_alt.evidence]
     policy_cites = [c for c in calc_cites if c.layer == "policy"] + llm_cites["policy_amount"]
     public_cites = [c for c in calc_cites if c.layer != "policy"] + llm_cites["public_caution"]
 
@@ -980,7 +1049,8 @@ def assemble_layers(draft: AnswerDraft | None, calc: CalcResult, retrieved: list
     unknown = list(unknown_notes or []) + llm_text["unknown"] + [INSURER_REVIEW, _scope_text(scope)]
 
     layers = [
-        AnswerLayer(layer="policy_amount", text="\n".join([amount_text(calc, user_input)] + llm_text["policy_amount"]),
+        AnswerLayer(layer="policy_amount",
+                    text="\n".join([amount_text(calc, user_input, fatigue_alt)] + llm_text["policy_amount"]),
                     citations=_dedupe(policy_cites)),
         AnswerLayer(layer="public_caution", text="\n".join(public) if public else NO_PUBLIC_CAUTION,
                     citations=_dedupe(public_cites)),
@@ -1067,8 +1137,14 @@ def answer(user_input: UserInput, config: ExperimentConfig) -> Answer:
         doc_ids_searched=searched_doc_ids(doc_id, visit_date, config), top_k=config.top_k, retrieved=retrieved,
     )
 
+    # 4-1. 단순 피로 목적이 확인 전이면 ③에 알리고 진단명을 되묻는다. '단순 피로였다면'의 결과도 계산 코드로 구해
+    #      ①이 금액을 조건으로 말하게 한다(상태·금액은 calc 그대로)
+    note, note_asks = fatigue_note(user_input, calc)
+    alt = fatigue_alternative(calc_input, load_rules()) if note else None
+    unconfirmed = [note] if alt is not None and fatigue_conditional_text(calc, alt) else None
+
     # 5. LLM 구조화 출력
-    user_prompt = build_user_prompt(user_input, calc, retrieved, chunk_map, doc_id)
+    user_prompt = build_user_prompt(user_input, calc, retrieved, chunk_map, doc_id, unconfirmed)
     draft, usage = _call_llm(SYSTEM_PROMPT, user_prompt, config)
 
     # 6. 금액·상태는 CalcResult 그대로 (AnswerDraft의 amount_status·amount_krw는 쓰지 않는다)
@@ -1078,9 +1154,8 @@ def answer(user_input: UserInput, config: ExperimentConfig) -> Answer:
     allowed = allowed_amounts(calc, user_input, sources)
     years = allowed_years(user_input, sources)
     counts = allowed_counts(calc, user_input, sources)
-    note, note_asks = fatigue_note(user_input, calc)  # 단순 피로 목적이 확인 전이면 ③에 알리고 진단명을 되묻는다
     layers_out, _dropped = assemble_layers(draft, calc, retrieved, chunk_map, scope, allowed, years, counts,
-                                           user_input, [note] if note else None)
+                                           user_input, [note] if note else None, alt)
     ask = list(dict.fromkeys(list(pick.ask_back) + list(calc.ask_back) + note_asks))
     usage.latency_ms = int((time.perf_counter() - started) * 1000)
 

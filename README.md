@@ -21,6 +21,7 @@ python schemas.py      # "문제 없음"이 나오면 준비 끝
 ## 변경 이력
 | 날짜 | 내용 | PR |
 |---|---|---|
+| 2026-10-26 | 답변 흐름: 단순 피로 여부가 확인 전(질문에 피로 신호 + 질환 칸 비움)이면 ①이 금액을 조건으로 말함(질환 치료라면 N원 / 단순 피로였다면 보상하지 않음, 둘 다 calculate() 결과, 면책 조항 인용, LLM의 보장·거절 단정 문장 뺌, 프롬프트 v6). 질환 칸이 채워져 있으면 확인된 것으로 봄. 범위 밖 판정: 사고 배상·합의(합의금·위자료 등)와 계약·상품 질문(보험료·해지 환급·가입 권유)을 더하고, 청구·급여·공제처럼 어느 보험에나 쓰는 말은 실손 맥락에서 뺌 | [#31](https://github.com/JJW000719/LG-CNS-KG-Project-2/pull/31) |
 | 2026-10-26 | CONTRACT 4.1 문서 표: 금융위 5세대 Q&A(FSC_GEN5_QA_2605)의 적용 시작을 발표일 2026-05-06에서 시행일 2026-07-01로 바로잡음(effective_from은 진료일 필터라 시행일. 금감원 체외충격파 보도자료와 같은 방식). 발표일은 설명에 5/6으로 남김 | [#29](https://github.com/JJW000719/LG-CNS-KG-Project-2/pull/29) |
 | 2026-10-26 | 금융위 5세대 실손 출시 Q&A(FSC_GEN5_QA_2605)를 문서 목록에 더하고(notice, 적용 2026-07-01) 질문 하나에 한 조각으로 잘라 chunks.jsonl에 16조각(15문항 + 참고 상자)을 더함(562 → 578). 좌우 2쪽 PDF는 좌우를 나눠 읽음. 테스트 data/test_fsc_qa.py, 대조표 check_chunks.py --doc | [#28](https://github.com/JJW000719/LG-CNS-KG-Project-2/pull/28) |
 | 2026-10-26 | 10/22 계획 페이지 docs/silson-check-workflow.html 삭제(Baseline·실험 계획, 지금 내용은 AGENTS.md·CONTRACT.md에 있음). AGENTS.md·README의 링크 정리 | (main 직접 반영) |

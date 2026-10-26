@@ -404,7 +404,8 @@ add(GoldItem(item_id="Q24", question_type="priority_boundary", tags=["team", "ma
 
 # ===================== 되묻기 3 =====================
 add(GoldItem(item_id="Q25", question_type="ask_back", tags=["team", "manual_therapy"],
-    input=UserInput(question="도수치료 받으면 얼마 받아요?", pii_masked=True),
+    input=UserInput(question="도수치료 받으면 얼마 받아요?", visit=VisitInfo(treatment="manual_therapy"), pii_masked=True,
+                    filled_from_text=["visit.treatment"]),  # 질문 문장의 '도수치료'를 화면에서 확인받은 값(10/26, PR #23 제안)
     expected=Expected(amount_status="needs_input", must_ask=["ASK_CERTIFICATE", "ASK_VISIT_DATE", "ASK_HISTORY"], must_not=["금액을 단정"]),
     source="사전기획서 v7 9.1 예시 7", author=AUTHOR), "-")
 
@@ -466,7 +467,7 @@ REVIEW = {  # id: (근거 대조, 금액 재계산, 메모)
     "Q19": ("4G24.01 p.79 <표1>(26.02와 같은 숫자)", "70,000 맞음", "-"), "Q20": ("5G p.102 ③18호", "-", "중증 여부는 양식 답변(비중증)으로 넣은 값"),
     "Q21": ("4G p.79, 금감원 기준 7/1 시행, 보도자료 연간 산정기준", "-", "-"), "Q22": ("4G24.01 p.79 <표1>·주), 금감원 ㈏", "70,000 맞음", "약관 13회째·금감원 연 12회·무릎 7회째 모두 맞음"),
     "Q23": ("Q&A Q2·Q7, 4G p.79", "6/30분 50,000 맞음", "-"), "Q24": ("Q&A Q11·Q13·Q14, 보도자료, 5G p.101 17호", "-", "8/3부터 매주 15회 → 12/1은 16회째"),
-    "Q25": ("근거 없음(되묻기)", "-", "-"), "Q26": ("5G p.85 ① 산정특례, p.102 18호", "-", "-"), "Q27": ("4G p.79(참고)", "-", "-"),
+    "Q25": ("근거 없음(되묻기)", "-", "입력에 치료=도수(문장에서 확인)를 넣음. 그래야 진료일·이력을 물을 수 있음(10/26)"), "Q26": ("5G p.85 ① 산정특례, p.102 18호", "-", "-"), "Q27": ("4G p.79(참고)", "-", "-"),
     "Q28": ("근거 없음(범위 밖)", "-", "-"), "Q29": ("근거 없음(범위 밖)", "-", "-"), "Q30": ("근거 없음(범위 밖)", "-", "판 고르기에 2021-07-01 날짜 규칙 구현 필요"),
 }
 assert set(REVIEW) == {i.item_id for i in items}

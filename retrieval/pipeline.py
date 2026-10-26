@@ -309,7 +309,7 @@ def formula_text(calc: CalcResult, rules=None, visit=None) -> str | None:
 # ---------------------------------------------------------------------------
 
 COUNTER_SOURCE = {"policy_year": "약관 보험연도", "fss_eswt_year": "금감원 체외충격파 기준의 1년",
-                  "fiscal_year": "복지부 관리급여 기준의 1년(1/1~12/31)"}
+                  "fiscal_year": "복지부 관리급여 기준의 연간"}  # 기간은 계산이 준 날짜로(2026년은 7/1~12/31, PR #23)
 FSS_NOT_POLICY = ("금감원 체외충격파 기준은 분쟁조정에서 보는 기준이라, 약관상 예상 금액(①)은 이 기준으로 바꾸지 않았어요. "
                   "기준에 맞지 않으면 분쟁 시 인정되지 않을 수 있어요.")
 FSS_LIMIT_WARNINGS = {"FSS_ESWT_NOT_INDICATION", "FSS_ESWT_PART_LIMIT", "FSS_ESWT_TOTAL_LIMIT", "FSS_ESWT_WEEKLY",
@@ -616,7 +616,13 @@ def cite_label(r: RetrievedChunk, chunk_map: dict) -> str:
     return f"{name} {_page_text(r.doc_id, r.page_pdf, r.page_pdf_end, chunk.page_printed if chunk else None)}"
 
 
-def render_citation_markers(text: str, retrieved: list[RetrievedChunk], chunk_map: dict) -> tuple[str, list[int]]:
+def _marker_nums(text: str) -> list[int]:
+    """문장에 적힌 검색 결과 번호 [n]들."""
+    return [int(x) for m in _MARKER_RE.finditer(text) for x in re.split(r"\s*,\s*", m.group(1))]
+
+
+def render_citation_markers(text: str, retrieved: list[RetrievedChunk], chunk_map: dict,
+                            allowed: set[int] | None = None) -> tuple[str, list[int]]:
     """LLM 문장의 쪽 표기를 지우고 [n]을 [약관 인쇄 78쪽]처럼 바꾼다. 범위 밖 번호는 지운다. (문장, 쓴 번호).
 
     대괄호로 쓰는 건 LLM이 '(근거: [1], [2])'처럼 괄호 안에 번호를 넣어도 괄호가 겹치지 않게 하려는 것이다.
@@ -626,7 +632,7 @@ def render_citation_markers(text: str, retrieved: list[RetrievedChunk], chunk_ma
 
     def repl(m):
         nums = [int(x) for x in re.split(r"\s*,\s*", m.group(1))]
-        valid = [n for n in nums if 1 <= n <= len(retrieved)]
+        valid = [n for n in nums if 1 <= n <= len(retrieved) and (allowed is None or n in allowed)]
         used.extend(valid)
         labels = list(dict.fromkeys(cite_label(retrieved[n - 1], chunk_map) for n in valid))
         return f" [{', '.join(labels)}]" if labels else ""
@@ -933,9 +939,16 @@ def assemble_layers(draft: AnswerDraft | None, calc: CalcResult, retrieved: list
     llm_cites: dict[str, list[Citation]] = {k: [] for k in llm_text}
     dropped: list[str] = []
     for layer in (draft.layers if draft else []):
-        text, used = render_citation_markers(layer.text, retrieved, chunk_map)
-        ids = [i for i in dict.fromkeys(list(layer.source_ids) + used) if 1 <= i <= len(retrieved)]
-        if layer.layer == "public_caution" and not any(retrieved[i - 1].layer != "policy" for i in ids):
+        # 층마다 인용할 수 있는 조각: ①은 약관, ②는 공개 기준(약관이 아닌 층). 최종 30문항 실제 출력에서 Q11·Q16이
+        # ①의 근거 번호에 금감원 기준·분쟁 사례를 넣어, 문장은 빠져도 ① 인용 목록에 공개 기준이 남았다
+        fits = {"policy_amount": lambda r: r.layer == "policy", "public_caution": lambda r: r.layer != "policy"}.get(
+            layer.layer, lambda r: True)
+        all_ids = [i for i in dict.fromkeys(list(layer.source_ids) + _marker_nums(layer.text)) if 1 <= i <= len(retrieved)]
+        text, used = render_citation_markers(layer.text, retrieved, chunk_map,
+                                             allowed={i for i in all_ids if fits(retrieved[i - 1])})
+        ids = [i for i in dict.fromkeys(list(layer.source_ids) + used)
+               if 1 <= i <= len(retrieved) and fits(retrieved[i - 1])]
+        if layer.layer == "public_caution" and not any(retrieved[i - 1].layer != "policy" for i in all_ids):
             if text:
                 dropped.append(f"[②층 근거가 약관뿐] {text}")
             continue

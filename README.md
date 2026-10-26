@@ -21,7 +21,7 @@ python schemas.py      # "문제 없음"이 나오면 준비 끝
 ## 변경 이력
 | 날짜 | 내용 | PR |
 |---|---|---|
-| 2026-10-26 | 약관 청구서류 안내의 제목만 있는 조각 19개('■ 상해사고' 등)를 없애고, 사고 종류 제목을 뒤따르는 구비서류 표 첫 조각 앞에 붙임. 그 아래 표 조각(다음 쪽 포함) article을 사고 종류로 채움. 앞 조각 꼬리에 붙어 있던 '■ 교통사고'(세 약관)·'■ 골프사고'(5세대·26.02판)도 자기 표로 옮김. 조각 578 → 559(같은 쪽 뒤 조각 id가 하나씩 당겨짐, 규칙표·정답·테스트에서 쓰는 id는 없음). check_chunks.py에 제목만 있는 조각 점검, 테스트 data/test_policy_chunks.py | (PR 번호) |
+| 2026-10-26 | 약관 청구서류 안내의 제목만 있는 조각 19개('■ 상해사고' 등)를 없애고, 사고 종류 제목을 뒤따르는 구비서류 표 첫 조각 앞에 붙임. 그 아래 표 조각(다음 쪽 포함) article을 사고 종류로 채움. 앞 조각 꼬리에 붙어 있던 '■ 교통사고'(세 약관)·'■ 골프사고'(5세대·26.02판)도 자기 표로 옮김. 조각 578 → 559(같은 쪽 뒤 조각 id가 하나씩 당겨짐, 규칙표·정답·테스트에서 쓰는 id는 없음). check_chunks.py에 제목만 있는 조각 점검, 테스트 data/test_policy_chunks.py | [#30](https://github.com/JJW000719/LG-CNS-KG-Project-2/pull/30) |
 | 2026-10-26 | CONTRACT 4.1 문서 표: 금융위 5세대 Q&A(FSC_GEN5_QA_2605)의 적용 시작을 발표일 2026-05-06에서 시행일 2026-07-01로 바로잡음(effective_from은 진료일 필터라 시행일. 금감원 체외충격파 보도자료와 같은 방식). 발표일은 설명에 5/6으로 남김 | [#29](https://github.com/JJW000719/LG-CNS-KG-Project-2/pull/29) |
 | 2026-10-26 | 금융위 5세대 실손 출시 Q&A(FSC_GEN5_QA_2605)를 문서 목록에 더하고(notice, 적용 2026-07-01) 질문 하나에 한 조각으로 잘라 chunks.jsonl에 16조각(15문항 + 참고 상자)을 더함(562 → 578). 좌우 2쪽 PDF는 좌우를 나눠 읽음. 테스트 data/test_fsc_qa.py, 대조표 check_chunks.py --doc | [#28](https://github.com/JJW000719/LG-CNS-KG-Project-2/pull/28) |
 | 2026-10-26 | 10/22 계획 페이지 docs/silson-check-workflow.html 삭제(Baseline·실험 계획, 지금 내용은 AGENTS.md·CONTRACT.md에 있음). AGENTS.md·README의 링크 정리 | (main 직접 반영) |

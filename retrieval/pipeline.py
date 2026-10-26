@@ -881,6 +881,32 @@ def fatigue_note(user_input: UserInput, calc: CalcResult) -> tuple[str | None, l
 
 
 # ---------------------------------------------------------------------------
+# 입력 정리 보조: 실손이 아닌 보험상품에 관한 질문 (OOS_TOPIC, 정답 Q28)
+#   질문의 대상이 다른 보험상품(운전자·자동차·암·종신보험 등)이나 그 상품에만 있는 담보(벌금, 교통사고처리지원금,
+#   진단금 등)이고, 실손·의료비·치료 이야기가 없을 때만 범위 밖으로 본다. 상품 이름 하나만으로 거절하지 않는다:
+#   '자동차보험으로 치료받았는데 실손도 되나요?'처럼 실손 맥락이 있으면 실손 질문으로 계산한다.
+#   계약(ExtractedInput)에 주제 칸이 없어 코드로만 판정한다. 결과는 기존 코드 out_of_scope + OOS_TOPIC.
+# ---------------------------------------------------------------------------
+
+_OTHER_PRODUCT_RE = re.compile(
+    r"운전자\s*보험|자동차\s*보험|암\s*보험|종신\s*보험|생명\s*보험|정기\s*보험|연금\s*보험|저축\s*보험|변액|"
+    r"화재\s*보험|여행자?\s*보험|치아\s*보험|펫\s*보험|반려\s*동물\s*보험|간병\s*보험|치매\s*보험|배상\s*책임\s*보험|"
+    r"벌금\s*(담보|보장|특약)?|교통사고\s*처리\s*지원금|변호사\s*(선임\s*)?비용|면허\s*(정지|취소)\s*위로금|"
+    r"(암|뇌졸중|뇌혈관|심근경색|허혈성)\s*진단(금|비)|사망\s*보험금|해지\s*환급금|만기\s*환급금"
+)
+# 실손 질문이라는 표시. 하나라도 있으면 범위 밖으로 보지 않는다(실손 계산·검색이 판단한다)
+_SILSON_CONTEXT_RE = re.compile(
+    r"실손|실비|의료비|진료비|치료비|병원비|약값|약국|통원|외래|입원|진료|치료|처방|수술|검사|"
+    r"도수|체외충격파|증식|주사|MRI|엠알아이|비급여|급여|공제|청구"
+)
+
+
+def out_of_topic(question: str) -> bool:
+    """실손이 아닌 보험상품 자체에 관한 질문인지. 다른 상품 말이 있고 실손 맥락이 전혀 없을 때만 True."""
+    return bool(_OTHER_PRODUCT_RE.search(question)) and not _SILSON_CONTEXT_RE.search(question)
+
+
+# ---------------------------------------------------------------------------
 # 6단계: 3층 답변 조립
 # ---------------------------------------------------------------------------
 
@@ -950,19 +976,29 @@ def assemble_layers(draft: AnswerDraft | None, calc: CalcResult, retrieved: list
     return layers, dropped
 
 
-def _out_of_scope_answer(user_input: UserInput, config: ExperimentConfig, pick: VersionPick, started: float) -> Answer:
-    """판이 지원 범위 밖이면 계산·검색·LLM 없이 답한다. 상태는 VersionPick.reason의 금액 상태(REASON_INFO)."""
-    status, meaning = REASON_INFO[pick.reason]
+OUT_OF_TOPIC_UNKNOWN = "다른 보험상품의 보장 내용은 그 상품의 약관과 보험사 안내로 확인해야 해요. 이 서비스는 그 약관을 갖고 있지 않아요."
+
+
+def _out_of_scope_answer(user_input: UserInput, config: ExperimentConfig, pick: VersionPick | None, started: float,
+                         reason: str | None = None) -> Answer:
+    """지원 범위 밖이면 계산·검색·LLM 없이 답한다. 상태는 사유 코드의 금액 상태(REASON_INFO).
+
+    사유: 판이 범위 밖이면 VersionPick.reason, 질문 주제가 범위 밖이면 reason(OOS_TOPIC, 판 고르기 전이라 pick=None).
+    """
+    reason = reason or pick.reason
+    status, meaning = REASON_INFO[reason]
     sep = " " if meaning.endswith(".") else ". "  # 코드표 문장은 마침표 없이 끝난다
+    unknown = [OUT_OF_TOPIC_UNKNOWN] if reason == "OOS_TOPIC" else []
     layers = [
         AnswerLayer(layer="policy_amount", text=f"{meaning}{sep}{SUPPORT_SCOPE}"),
         AnswerLayer(layer="public_caution", text="지원 범위 밖이라 공개 기준을 찾아보지 않았어요."),
-        AnswerLayer(layer="unknown", text=INSURER_REVIEW),
+        AnswerLayer(layer="unknown", text="\n".join(unknown + [INSURER_REVIEW])),
     ]
+    asks = list(pick.ask_back) if pick else []
     return Answer(
-        question=user_input.question, config_id=config.config_id, doc_id=pick.doc_id, layers=layers,
-        shown_status=status, shown_amount_krw=None, calc=None, ask_back=list(pick.ask_back),
-        ask_back_text=ask_back_text(pick.ask_back), search_scope=None, created_at=datetime.now(timezone.utc),
+        question=user_input.question, config_id=config.config_id, doc_id=pick.doc_id if pick else None, layers=layers,
+        shown_status=status, shown_amount_krw=None, calc=None, ask_back=asks,
+        ask_back_text=ask_back_text(asks), search_scope=None, created_at=datetime.now(timezone.utc),
         usage=Usage(latency_ms=int((time.perf_counter() - started) * 1000)),
     )
 
@@ -979,6 +1015,10 @@ def answer(user_input: UserInput, config: ExperimentConfig) -> Answer:
         raise NotImplementedError(f"calc={config.calc!r}는 아직 지원하지 않아요 (지원: rule_table)")
 
     started = time.perf_counter()
+
+    # 0-1. 실손이 아닌 보험상품에 관한 질문이면 판 고르기·계산·검색·LLM 없이 범위 밖으로 답한다(정답 Q28)
+    if out_of_topic(user_input.question):
+        return _out_of_scope_answer(user_input, config, None, started, reason="OOS_TOPIC")
 
     # 1. 판 고르기
     versions = load_versions()

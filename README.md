@@ -21,7 +21,9 @@ python schemas.py      # "문제 없음"이 나오면 준비 끝
 ## 변경 이력
 | 날짜 | 내용 | PR |
 |---|---|---|
-| 2026-10-23 | **약속 v0.5**(입력 정리 칸): ExtractedInput에 질병 코드 disease·주제 밖 off_topic, UserInput에 확인된 off_topic(참이면 answer()가 OOS_TOPIC으로 답함, 구현은 검색 담당). 횟수 현황은 기간 코드로 답변 층을 나눔(약관 보험연도 ① · 금감원·복지부 ②, #19 구현에 맞춤). CONTRACT 10장 16·20번 정정, 22번(주제 밖 판단) 추가 | [#21](https://github.com/JJW000719/LG-CNS-KG-Project-2/pull/21) |
+| 2026-10-26 | **약속 v0.5**: ExtractedInput에 질병 코드 disease(입력 정리가 단순 피로 등을 코드로 뽑는 칸). 주제 밖 질문은 #22의 키워드 판정(answer()가 질문 문장으로 OOS_TOPIC)을 현재 결정으로 적음(LLM 표시+사람 확인은 대안). 횟수 현황은 기간 코드로 답변 층을 나눔(약관 보험연도 ① · 금감원·복지부 ②, #19 구현에 맞춤). CONTRACT 10장 16·20번 정정(화면 치료 목적 칸 반영), 22번 추가 | [#21](https://github.com/JJW000719/LG-CNS-KG-Project-2/pull/21) |
+| 2026-10-23 | 답변 흐름: 실손이 아닌 보험상품 질문(운전자·자동차·암·종신보험, 벌금·교통사고처리지원금·진단금 등)은 실손 맥락(실손·의료비·치료 말)이 없을 때만 판 고르기·계산·검색·LLM 없이 out_of_scope + OOS_TOPIC으로 답함(정답 Q28). Q17 테스트는 정답 파일 대신 질환 칸을 비운 합성 입력으로 확인 전/확인 후를 나눠 검증 | [#22](https://github.com/JJW000719/LG-CNS-KG-Project-2/pull/22) |
+| 2026-10-23 | 화면: '치료 목적' 칸(질환·통증 치료 / 단순 피로 해소) 추가, 단순 피로는 질환 목록에서 뺌. 질문에 피로 신호가 있으면(retrieval fatigue_signal) 치료 목적을 묻고, '예'일 때만 disease=simple_fatigue와 filled_from_text=['visit.disease']를 채움 | (main 직접 반영) |
 | 2026-10-23 | data/raw/외부기준/에 금융위 5세대 실손 출시 Q&A PDF(2026-05-06, 원본 그대로) 추가, data/raw/README.txt와 외부기준 메타데이터에 한 줄. CONTRACT 10장 4번 '채택 전' → 팀 채택. 문서 목록·조각은 데이터 담당 | (main 직접 반영) |
 | 2026-10-23 | 팀 정답 Q17 입력에 disease="simple_fatigue"(약속 v0.4)를 넣고 다시 만듦. 화면 임시 흐름 기준 정답 일치 29/30(남은 Q28은 범위 밖 주제 판정) | (main 직접 반영) |
 | 2026-10-23 | 별칭 사전 data/processed/aliases.csv(34줄: 도수→도수치료·5세대 근골격계 이학요법치료, 충격파, 증식, 주사, 초음파, 같은 날, 두 부위, 번, 피로 등)와 점검 data/check_aliases.py·테스트 data/test_aliases.py. 팀 정답 필수 근거 BM25 Hit@5 9/23 → 20/23(놓친 문항 없음) | [#16](https://github.com/JJW000719/LG-CNS-KG-Project-2/pull/16) |

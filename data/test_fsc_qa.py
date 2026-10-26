@@ -59,6 +59,15 @@ class FscQaTest(unittest.TestCase):
         for word in ("관리급여", "실손보험에서도 급여로 보상", "통원의 경우에는 95%를 부담"):
             self.assertIn(word, q6)
 
+    def test_tables_keep_columns(self):
+        """표·상자는 칸을 ' | '로 나눈 한 줄씩(원문 대조 10/26 반영)."""
+        q5, q6 = self.by["Q5"].text, self.by["Q6"].text
+        note = next(c.text for c in self.chunks if c.article.startswith("참고"))
+        self.assertIn("\n주계약+특약2 | 급여+비중증 비급여 치료비\n", q5)
+        self.assertIn("\n관리급여 | · 과잉·남용 우려가 큰 일부 비급여 중 가격·기준·이용량 관리가 필요한 진료 | 95\n", q6)
+        self.assertIn("\n[1] 기본적 고려\n: 「연간 실손보험료 납입액」", note)
+        self.assertIn("\n2세대 | 126,773 | 5세대 전환3) | 42,539 | -66.4%\n", note)
+
     def test_no_doubled_or_broken_characters(self):
         """굵은 글자가 겹쳐 찍힌 '555세세세'·깨진 글머리표가 남지 않는다."""
         for c in self.chunks:

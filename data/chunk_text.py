@@ -237,6 +237,67 @@ QA_NOTE_BOX = re.compile(r"^참고\s+(.+)$")              # 질문이 아닌 참
 QA_PARA = re.compile(r"^(□|ㅇ|◇|\*|※|→|-\s|➊|➋|➌|<|•|\d\))")  # 새 문단을 시작하는 기호
 
 
+# 표·상자 자리: (PDF 쪽, 좌우(0 왼쪽·1 오른쪽), 위 y, 아래 y, 바꿔 넣을 줄)
+# 이 문서의 표와 그림 상자는 테두리가 일부만 있어 pdfplumber가 칸을 못 잡거나(머리줄만, 칸 빠짐) 줄 순서가 꼬인다.
+# 그래서 이 자리의 줄은 원문을 칸 단위로 옮겨 적은 줄로 바꾼다(신예림 원문 대조 10/26). 옮겨 적을 때 틀리지 않게,
+# 그 자리의 원문 단어가 바꿔 넣은 줄에 모두 있는지 _qa_check_table()이 확인하고, 없으면 멈춘다.
+QA_TABLES = [
+    (4, 0, 250, 325, [  # 5번 < 5세대 실손 가입 유형 및 보장범위 >
+        "가입 유형 | 실손 보장범위",
+        "주계약 | 급여 치료비",
+        "주계약+특약1 | 급여+중증 비급여 치료비",
+        "주계약+특약2 | 급여+비중증 비급여 치료비",
+        "주계약+특약1+특약2 | 급여+비급여 전체 치료비",
+    ]),
+    (4, 1, 410, 512, [  # 6번 < 국민건강보험 관리체계 >
+        "구분 | 정의 | 자기부담률(%)",
+        "급여(요양급여) | · 건강보험이 통상 적용되는 기본 진료 | 입원 20, 통원 30~60",
+        "선별급여 | · 보장 필요성은 있지만 경제성·치료 효과성이 불확실하거나 추가검증이 필요한 진료 | 100 이하 (통상 30~80)",
+        "관리급여 | · 과잉·남용 우려가 큰 일부 비급여 중 가격·기준·이용량 관리가 필요한 진료 | 95",
+        "비급여 | · 급여에서 제외되는 진료 | 100",
+    ]),
+    (6, 0, 165, 186, [  # 참고 상자: 네모 안 1번
+        "[1] 기본적 고려",
+        ": 「연간 실손보험료 납입액」과 「예상 실손보험 보험금 수령액*」 비교",
+    ]),
+    (6, 0, 255, 333, [  # 참고 상자: 비교 그림
+        "연간 보험료 납입액(1세대 60대 여성 연 216만원) < 예상 연간 실손보험금 수령액 ⇨ 기존 실손 유지*",
+        "연간 보험료 납입액(1세대 60대 여성 연 216만원) > 예상 연간 실손보험금 수령액 ⇨ 선택형 할인 특약 및 계약전환 할인",
+    ]),
+    (6, 0, 393, 397, [  # 참고 상자: 네모 안 2번
+        "[2] 「선택형 할인 특약」과 「계약전환 할인」을 고려하는 소비자 예시",
+    ]),
+    (6, 0, 488, 533, [  # Case1 상자
+        "「선택형 할인 특약」으로 도수치료 등 면책시 연간 보험료 인하액(1세대 60대 여성 보험료 연 216만원 기준 20% 할인 → 연간 약 43.2만원 인하)"
+        " > 도수치료 등 연간 보험금 수령 예상액",
+    ]),
+    (6, 1, 236, 280, [  # Case3 상자
+        "「계약전환 할인」 시 3년간 보험료 인하액(1세대 40대 남성 보험료 7.8만원, 5세대 1.6만원 기준 월 7만원, 연 84만원, 3년간 252만원 인하)"
+        " > 비중증 비급여 이용에 따른 실손보험금 수령 예상액",
+    ]),
+    (6, 1, 345, 485, [  # ※ 보험료 예시 표
+        "※ 1·2세대 및 5세대 실손과 「선택형 할인 특약」, 「계약전환 할인」 보험료(예시 : 60대 여성)",
+        "(단위: 원)",
+        "구분 | 현재 월보험료1) | 선택형 할인특약·계약전환 등 선택 후 | 선택시 월보험료(예시) | 절감률(예시)",
+        "1세대 | 178,489 | 선택형 특약가입(옵션 1~3 전부가입시)1) | 107,093 | -40.0%",
+        "1세대 | 178,489 | 전환할인(전환후 3년간)2) | 21,270 | -88.1%",
+        "1세대 | 178,489 | 5세대 전환3) | 42,539 | -76.2%",
+        "2세대 | 126,773 | 선택형 특약가입(옵션 1~3 전부가입시)1) | 88,741 | -30.0%",
+        "2세대 | 126,773 | 전환할인(전환후 3년간)2) | 21,270 | -83.2%",
+        "2세대 | 126,773 | 5세대 전환3) | 42,539 | -66.4%",
+    ]),
+]
+
+
+def _qa_check_table(half, page_no: int, side: int, top: float, bottom: float, rows: list[str]):
+    """바꿔 넣을 줄에 그 자리의 원문 단어가 모두 있는지(띄어쓰기 무시). 하나라도 없으면 옮겨 적기가 틀린 것이다."""
+    have = re.sub(r"\s+", "", "".join(rows))
+    missing = [w["text"] for w in half.extract_words() if top <= w["top"] <= bottom
+               and (t := re.sub(r"\s+", "", w["text"].replace("\uf000", ""))) and t not in have]
+    if missing:
+        raise ValueError(f"QA_TABLES p.{page_no}{'좌우'[side]} {top}~{bottom}: 원문 단어 {missing}가 바꿔 넣은 줄에 없어요")
+
+
 def _qa_halves(page) -> list:
     """가로 쪽은 가운데에서 좌우로 나누고, 세로 쪽은 그대로 돌려준다(읽는 순서: 왼쪽 → 오른쪽)."""
     page = page.dedupe_chars()
@@ -260,25 +321,20 @@ def _qa_sections(toc_page) -> dict[int, str]:
     return sections
 
 
-def _qa_text(lines: list[str]) -> str:
+def _qa_text(lines: list[tuple[str, bool]]) -> str:
     """줄바꿈으로 끊긴 문장은 잇고(약관과 같은 Kiwi 이음매 판단), 기호로 시작하는 줄은 새 문단으로 둔다.
-    '< … >' 표 제목 아래는 표라서 다음 문단 기호가 나올 때까지 줄을 그대로 둔다."""
+    표·상자 줄(QA_TABLES, fixed=True)은 한 줄씩 그대로 두고 앞뒤 줄과 잇지 않는다."""
     from chunk_policy import join_lines  # Kiwi를 쓰는 줄 잇기(약관 청킹과 같은 규칙)
 
     paras: list[list[str]] = []
-    table = False
-    for line in lines:
+    after_fixed = False
+    for line, fixed in lines:
         line = line.replace("\uf000", "•")  # PDF의 깨진 글머리표
-        if QA_SECTION.match(line):
-            table = True
-            paras.append([line])
-            continue
-        if table and line[:1] in "□ㅇ◇※":
-            table = False
-        if table or not paras or QA_PARA.match(line) or QA_QUESTION.match(line) or QA_NOTE_BOX.match(line):
+        if fixed or after_fixed or not paras or QA_PARA.match(line) or QA_QUESTION.match(line) or QA_NOTE_BOX.match(line):
             paras.append([line])
         else:
             paras[-1].append(line)
+        after_fixed = fixed
     return "\n".join(join_lines(p) for p in paras)
 
 
@@ -286,7 +342,7 @@ def _qa_text(lines: list[str]) -> str:
 class QaItem:
     label: str
     section: str | None
-    lines: list[str] = field(default_factory=list)
+    lines: list[tuple[str, bool]] = field(default_factory=list)  # (줄, 표·상자 줄인지)
     pages: list[int] = field(default_factory=list)
     printed: list[str] = field(default_factory=list)
 
@@ -299,12 +355,24 @@ def chunk_fsc_qa(doc: SourceDoc) -> list[Chunk]:
         sections = _qa_sections(pdf.pages[0])
         expect = 1
         for page_no, page in enumerate(pdf.pages[1:], 2):
-            for half in _qa_halves(page):
+            for side, half in enumerate(_qa_halves(page)):
                 touched: list[QaItem] = []
                 printed = None
-                for line in (half.extract_text() or "").splitlines():
-                    line = line.strip()
+                tables = [t for t in QA_TABLES if t[:2] == (page_no, side)]
+                for t in tables:
+                    _qa_check_table(half, *t)
+                done = set()
+                for text_line in half.extract_text_lines():
+                    line, top = text_line["text"].strip(), text_line["top"]
                     if not line:
+                        continue
+                    table = next((t for t in tables if t[2] <= top <= t[3]), None)
+                    if table:  # 표·상자 자리: 처음 만난 줄에서 옮겨 적은 줄을 한 번 넣고, 나머지 원문 줄은 건너뜀
+                        if id(table) not in done and items:
+                            done.add(id(table))
+                            items[-1].lines += [(row, True) for row in table[4]]
+                            if items[-1] not in touched:
+                                touched.append(items[-1])
                         continue
                     if m := QA_FOOTER.match(line):
                         printed = m.group(1)
@@ -317,9 +385,11 @@ def chunk_fsc_qa(doc: SourceDoc) -> list[Chunk]:
                         items.append(QaItem(f"참고 {n.group(1)}", items[-1].section))
                     if not items:
                         continue
-                    items[-1].lines.append(line)
+                    items[-1].lines.append((line, False))
                     if items[-1] not in touched:
                         touched.append(items[-1])
+                if len(done) != len(tables):
+                    raise ValueError(f"p.{page_no} QA_TABLES 자리 {len(tables)}곳 중 {len(done)}곳만 찾았어요")
                 for it in touched:
                     it.pages.append(page_no)
                     if printed:

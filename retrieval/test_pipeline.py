@@ -169,6 +169,32 @@ class PipelineTest(unittest.TestCase):
         for m in (se, llm, calc):
             m.assert_not_called()
 
+    def test_out_of_topic_skips_version_calc_search_llm(self):
+        """정답 Q28: 운전자보험 벌금 담보 질문은 실손 계산으로 답하지 않는다(out_of_scope + OOS_TOPIC)."""
+        ui = self.gold["Q28"].input
+        sv, se, llm = MagicMock(), MagicMock(), MagicMock()
+        with patch.object(P, "select_version", sv), patch.object(P, "search", se), patch.object(P, "_call_llm", llm), \
+                patch.object(P, "calculate") as calc:
+            a = P.answer(ui, FINAL)
+        self.assertEqual((a.shown_status, a.shown_amount_krw), ("out_of_scope", None))
+        self.assertIsNone(a.calc)
+        self.assertIsNone(a.doc_id)
+        self.assertIn("약관과 수집한 기준으로 답할 수 없는 질문이에요. 실손Check는", a.layers[0].text)
+        self.assertNotRegex(" ".join(l.text for l in a.layers), r"\d[\d,]*\s*원")  # 금액을 만들지 않음
+        for m in (sv, se, llm, calc):
+            m.assert_not_called()
+
+    def test_out_of_topic_only_without_silson_context(self):
+        for q in ("운전자보험 벌금 담보는 얼마까지 나오나요?", "자동차보험 교통사고처리지원금 한도가 궁금해요.",
+                  "암보험 진단금은 언제 나와요?", "종신보험 해지환급금이 얼마예요?"):
+            self.assertTrue(P.out_of_topic(q), q)
+        for q in ("자동차보험으로 치료받았는데 실손도 청구되나요?", "운전자보험이랑 실손이랑 중복으로 받을 수 있나요?",
+                  "암보험 있는데 도수치료는 실비로 나와요?", "보험 들었는데 체외충격파 10만원 얼마 나와요?",
+                  "6월 15일에 목 디스크로 도수치료 8만원을 비급여로 냈어요."):
+            self.assertFalse(P.out_of_topic(q), q)
+        for gid, g in self.gold.items():  # 정답 30문항 중 범위 밖 주제는 Q28 하나
+            self.assertEqual(P.out_of_topic(g.input.question), gid == "Q28", gid)
+
     def test_calc_not_supported_is_not_converted(self):
         # 아직 계산하지 않는 범위의 예: 같은 날 치료가 다른 항목(일반 외래 + 체외충격파). 정답 30문항에는 이제 이런 문항이 없다
         # (rules/same-day-items에서 Q13이 not_covered로 계산되도록 바뀜).
@@ -183,11 +209,16 @@ class PipelineTest(unittest.TestCase):
 
     def test_team_gold_30_status_matches_calculate(self):
         """정답 30문항: answer()의 상태·금액은 calculate()와 같고, 계산이 멈추면 answer()도 같은 예외로 멈춘다."""
-        outcome = {"same_as_calc": 0, "calc_not_supported": 0, "out_of_scope_by_version": 0, "match_gold": 0}
+        outcome = {"same_as_calc": 0, "calc_not_supported": 0, "out_of_scope_by_version": 0, "out_of_scope_by_topic": 0,
+                   "match_gold": 0}
         for gid, g in self.gold.items():
             ui = g.input
             pick = P.select_version(ui.certificate, P.load_versions())
-            if pick.status in ("unsupported", "not_found"):
+            if P.out_of_topic(ui.question):  # 실손이 아닌 상품 질문: 계산하지 않고 범위 밖(OOS_TOPIC)
+                a = P.answer(ui, FINAL)
+                self.assertEqual((a.shown_status, a.shown_amount_krw, a.calc), ("out_of_scope", None, None), gid)
+                outcome["out_of_scope_by_topic"] += 1
+            elif pick.status in ("unsupported", "not_found"):
                 a = P.answer(ui, FINAL)
                 self.assertEqual(a.shown_status, "out_of_scope", gid)
                 outcome["out_of_scope_by_version"] += 1
@@ -631,10 +662,16 @@ class FatigueInputTest(unittest.TestCase):
         self.assertIsNone(P.fatigue_signal("어깨 체외충격파 15만원 냈어요."))
 
     def test_q17_answer_keeps_calc_status_and_asks(self):
-        ui = self.gold["Q17"].input
+        """단순 피로가 확인되기 전(질환 코드 없음). 정답 Q17은 c54be31부터 simple_fatigue가 들어 있어,
+        정답 파일에 기대지 않고 질환 칸을 비운 합성 입력을 만든다."""
+        q17 = self.gold["Q17"].input
+        ui = q17.model_copy(update={"visit": q17.visit.model_copy(update={"disease": None, "disease_text": None}),
+                                    "filled_from_text": []})
         expected = PipelineTest.direct_calc(self, ui)
         a = P.answer(ui, FINAL)
         self.assertEqual((a.shown_status, a.shown_amount_krw), (expected.amount_status, expected.amount_krw))
+        self.assertNotEqual(a.shown_status, "not_covered")      # '피로'라는 말만으로 면책하지 않음
+        self.assertNotEqual(a.calc.reason, "NC_POLICY_EXCLUSION")
         self.assertIn(P.FATIGUE_UNCONFIRMED, a.layers[2].text)  # ③: 확인 전이라 판정하지 않았음
         self.assertIn("ASK_DISEASE", a.ask_back)
         self.assertIsNone(ui.visit.disease)                     # 입력을 바꾸지 않음
@@ -649,10 +686,13 @@ class FatigueInputTest(unittest.TestCase):
         q17 = self.gold["Q17"].input
         ui = q17.model_copy(update={"visit": q17.visit.model_copy(update={"disease": "simple_fatigue"}),
                                     "filled_from_text": ["visit.disease"]})
-        a = P.answer(ui, FINAL)
-        self.assertEqual((a.shown_status, a.calc.reason), ("not_covered", "NC_POLICY_EXCLUSION"))
-        self.assertNotIn(P.FATIGUE_UNCONFIRMED, a.layers[2].text)
-        self.assertNotIn("ASK_DISEASE", a.ask_back)
+        for case in (ui, self.gold["Q17"].input):  # 합성 입력과 지금 정답 Q17(c54be31: simple_fatigue 포함)
+            a = P.answer(case, FINAL)
+            expected = PipelineTest.direct_calc(self, case)
+            self.assertEqual((a.shown_status, a.shown_amount_krw), (expected.amount_status, expected.amount_krw))
+            self.assertEqual((a.shown_status, a.calc.reason), ("not_covered", "NC_POLICY_EXCLUSION"))
+            self.assertNotIn(P.FATIGUE_UNCONFIRMED, a.layers[2].text)
+            self.assertNotIn("ASK_DISEASE", a.ask_back)
 
 
 class GuardInFlowTest(unittest.TestCase):

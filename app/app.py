@@ -30,8 +30,10 @@ from rules.calc import MANAGED_DOSU_GROUP, CalcNotSupported, RuleTableError  # n
 
 try:  # 진짜 입구(검색·답변 담당). 아직 없으면 임시 흐름을 쓴다.
     from retrieval.pipeline import answer as real_answer  # type: ignore
+    from retrieval.pipeline import fatigue_signal  # type: ignore  질문 문장의 단순 피로 신호(판정은 안 함)
 except Exception:  # noqa: BLE001
     real_answer = None
+    fatigue_signal = None
 
 GOLD = ROOT / "eval" / "gold" / "gold_team_v0.jsonl"
 FINAL_CONFIG = ExperimentConfig(
@@ -179,7 +181,31 @@ def severity_input(generation: int | None) -> str | None:
     return sev
 
 
-def visit_form(generation: int | None = None) -> tuple[str, VisitInfo, list[HistoryItem] | None]:
+FATIGUE = "simple_fatigue"  # 약속 v0.4 질병 코드: 약관 '보상하지 않는 사항'의 단순한 피로·권태
+PURPOSE_LABELS = {"treatment": "질환·통증 치료", "fatigue": "단순 피로 해소 (진단받은 질환 없음)"}
+
+
+def fatigue_confirm(q: str, disease_text: str) -> bool:
+    """질문에 피로를 풀려는 말이 있으면 치료 목적을 묻는다. '예'일 때만 True(단순 피로로 채움).
+    신호를 찾는 건 검색·답변 담당의 fatigue_signal()이고, 판정은 하지 않는다. 사용자가 고른 값만 쓴다(CONTRACT 2장 14번)."""
+    if fatigue_signal is None or not (q.strip() or disease_text.strip()):
+        return False
+    sig = fatigue_signal(mask_pii(q), mask_pii(disease_text) if disease_text else None)
+    if sig is None:
+        return False
+    words = ", ".join(f"'{w}'" for w in dict.fromkeys(sig.matched))
+    with st.container(border=True):
+        if sig.kind == "suggest":
+            st.markdown(f"질문에 이런 말이 있어요: {words}. **진단받은 질환 없이 피로를 풀려는 목적**으로 받은 치료였나요?")
+        else:
+            st.markdown(f"질문에 피로 이야기와 다른 사정이 함께 있어요({words}). 치료 목적을 확인해 주세요.")
+        st.caption("약관은 단순한 피로·권태로 업무나 일상생활에 지장이 없는 경우를 보상하지 않아요. 진단받은 질환이 있으면 '아니요'예요.")
+        ans = st.radio("치료 목적 확인", ["모르겠어요", "예, 피로를 풀려고 받았어요", "아니요, 질환·통증 치료였어요"],
+                       horizontal=True, label_visibility="collapsed", key="fatigue_confirm")
+    return ans.startswith("예")
+
+
+def visit_form(generation: int | None = None) -> tuple[str, VisitInfo, list[HistoryItem] | None, list[str]]:
     st.subheader("2. 질문과 진료 정보")
     st.caption("이름·주민번호·전화번호는 적지 마세요.")
     q = st.text_area("질문", placeholder="예: 9월 10일에 체외충격파 1회 받고 12만 원 냈어요. 얼마 받을 수 있어요?")
@@ -191,13 +217,23 @@ def visit_form(generation: int | None = None) -> tuple[str, VisitInfo, list[Hist
         cause = st.selectbox("원인", opt(CAUSE_LABELS), format_func=fmt(CAUSE_LABELS), index=2)
         parts = st.multiselect("치료 부위", list(BODY_PART_LABELS), format_func=BODY_PART_LABELS.get)
     with c2:
-        disease = st.selectbox("질환", opt(DISEASE_LABELS), format_func=fmt(DISEASE_LABELS))
+        purpose = st.selectbox("치료 목적", list(PURPOSE_LABELS), format_func=PURPOSE_LABELS.get,
+                               help="암·디스크처럼 진단받은 질환이나 통증 치료면 '질환·통증 치료'예요.")
+        diseases = {k: v for k, v in DISEASE_LABELS.items() if k != FATIGUE}  # 단순 피로는 '치료 목적'에서 고른다
+        disease = st.selectbox("질환", opt(diseases), format_func=fmt(diseases), disabled=purpose == "fatigue")
         disease_text = st.text_input("질환명(자유롭게)", "")
         sev = severity_input(generation)
         fac = st.selectbox("의료기관", opt(FACILITY_LABELS), format_func=lambda k: UNKNOWN if k is None else FACILITY_LABELS[k].split(".")[0])
         cost_known = st.checkbox("진료비를 알아요", value=True)
         cost = st.number_input("본인이 낸 진료비(원)", min_value=0, value=0, step=1000, disabled=not cost_known)
         bill = billing_input(treat, vdate)
+
+    filled: list[str] = []
+    if purpose == "fatigue":
+        disease = FATIGUE
+    elif fatigue_confirm(q, disease_text):  # 질문 문장에서 찾은 값이라 확인받은 뒤 filled_from_text에 남긴다
+        disease = FATIGUE
+        filled.append("visit.disease")
 
     st.markdown("**이전에 같은 치료를 받은 적**")
     hist_mode = st.radio("이전 치료", ["없음", "모름", "있음"], horizontal=True, label_visibility="collapsed")
@@ -216,7 +252,7 @@ def visit_form(generation: int | None = None) -> tuple[str, VisitInfo, list[Hist
     visit = VisitInfo(visit_date=vdate, visit_type=vtype, treatment=treat, cause=cause, body_parts=parts or None,
                       disease=disease, disease_text=mask_pii(disease_text) if disease_text else None, severity=sev,
                       facility_type=fac, cost_krw=int(cost) if cost_known and cost > 0 else None, billing_category=bill)
-    return q, visit, history
+    return q, visit, history, filled
 
 
 # ---------------------------------------------------------------- 답변
@@ -271,14 +307,15 @@ def main() -> None:
         cert = certificate_form()
         pick = select_version(cert, demo_answer.versions()) if cert else None
         generation = next((v.generation for v in demo_answer.versions() if pick and pick.status == "ok" and v.doc_id == pick.doc_id), None)
-        q, visit, history = visit_form(generation)
+        q, visit, history, filled = visit_form(generation)
         submitted = st.button("답변 받기", type="primary")
         ui = None
         if submitted:
             if not q.strip():
                 st.error("질문을 적어 주세요.")
                 return
-            ui = UserInput(question=mask_pii(q.strip()), certificate=cert, visit=visit, history=history, pii_masked=True)
+            ui = UserInput(question=mask_pii(q.strip()), certificate=cert, visit=visit, history=history, pii_masked=True,
+                           filled_from_text=filled)
 
     if submitted and ui is not None:
         try:

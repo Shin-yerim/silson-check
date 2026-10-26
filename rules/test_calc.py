@@ -24,7 +24,7 @@ VERSIONS = ROOT / "data" / "processed" / "policy_versions.json"  # 판 목록 �
 RULES = ROOT / "rules" / "rule_table.csv"
 
 # 계산이 맞춰야 할 정답 문항. 한 문항씩 늘린다.
-GOLD_ITEMS = ["Q01", "Q02", "Q03", "Q07", "Q10", "Q05", "Q11", "Q15", "Q12", "Q16", "Q19", "Q21", "Q23", "Q26", "Q04", "Q13", "Q14", "Q20", "Q06", "Q08", "Q09", "Q22", "Q24", "Q27"]
+GOLD_ITEMS = ["Q01", "Q02", "Q03", "Q07", "Q10", "Q05", "Q11", "Q15", "Q12", "Q16", "Q19", "Q21", "Q23", "Q26", "Q04", "Q13", "Q14", "Q20", "Q06", "Q08", "Q09", "Q22", "Q24", "Q27", "Q25"]
 
 
 def calc_input_from_gold(item: GoldItem, generations: dict[str, int]) -> CalcInput:
@@ -237,15 +237,16 @@ class InputConditionTest(unittest.TestCase):
     def test_version_unknown_collects_version_free_asks(self):
         """증권이 없어도 판과 무관하게 정할 수 있는 되묻기는 함께 돌려준다(정답 Q25, 되묻기 모으기 10/23 결정):
         입원/통원, 시행일(7/1)이 걸린 치료의 진료일, 어느 지원 판에서든 횟수를 세는 치료의 이력. 영수증 칸·비용은 묻지 않는다."""
-        q25 = calc_input_from_gold(self.gold["Q25"], self.generations)  # 증권·진료 칸이 모두 비어 있음
-        r = calculate(vary(q25, treatment="manual_therapy"), self.rules)  # 정답 입력은 치료가 비어 있어 넣어 본다(평가 담당에 제안)
+        q25 = calc_input_from_gold(self.gold["Q25"], self.generations)  # 증권이 없고 진료 칸은 치료(도수, 문장에서 확인)만 있음
+        r = calculate(q25, self.rules)
         self.assertEqual((r.amount_status, r.amount_krw), ("needs_input", None))
         self.assertEqual(r.ask_back, ["ASK_CERTIFICATE", "ASK_VISIT_TYPE", "ASK_VISIT_DATE", "ASK_HISTORY"])
 
     def test_version_unknown_does_not_ask_what_may_not_matter(self):
-        """치료를 모르면 진료일·이력이 필요한지 정할 수 없어 묻지 않는다. 일반 통원은 시행일 있는 줄도, 이력 없이 못 하는 계산도 없다."""
-        q25 = calc_input_from_gold(self.gold["Q25"], self.generations)
-        self.assertEqual(calculate(q25, self.rules).ask_back, ["ASK_CERTIFICATE", "ASK_VISIT_TYPE", "ASK_TREATMENT"])
+        """치료를 모르면 진료일·이력이 필요한지 정할 수 없어 묻지 않는다. 일반 통원은 시행일 있는 줄도, 이력 없이 못 하는 계산도 없다.
+        정답 Q25 입력에 치료가 들어가서(937b7d4) 치료 모름은 Q25에서 치료를 지워 만든다."""
+        no_treatment = vary(calc_input_from_gold(self.gold["Q25"], self.generations), treatment=None)
+        self.assertEqual(calculate(no_treatment, self.rules).ask_back, ["ASK_CERTIFICATE", "ASK_VISIT_TYPE", "ASK_TREATMENT"])
         general = vary(self.q10, visit_date=None).model_copy(update={"doc_id": None, "generation": None, "history": None})
         self.assertEqual(calculate(general, self.rules).ask_back, ["ASK_CERTIFICATE"])
 

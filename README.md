@@ -15,12 +15,13 @@ python schemas.py      # "문제 없음"이 나오면 준비 끝
 - [데이터 형식 약속](CONTRACT.md): 정본은 [schemas.py](schemas.py)예요. `python schemas.py`로 자체 점검해요.
 - [워크플로·역할 분담](docs/silson-check-workflow.html): 내려받아 브라우저로 열어요.
 - [에이전트 공용 안내](AGENTS.md): Claude Code·Codex·Copilot 에이전트가 읽는 팀 규칙이에요.
-- 문서 목록·판 목록: 정본은 `data/processed/documents.json`·`policy_versions.json`이에요(`eval/gold/team_*_v0.json`은 정답지를 만들 때 함께 써지는 사본).
+- 문서 목록·판 목록: `data/processed/documents.json`·`policy_versions.json` 한 곳에만 있어요(정답지 빌드도 이 파일을 읽어요).
 - [팀 정답 30문항 검수표](eval/gold/gold_team_v0_검수표.md): 정답은 [gold_team_v0.jsonl](eval/gold/gold_team_v0.jsonl)이고 `python eval/gold/build_gold_team_v0.py`로 다시 만들어요. 팀 드라이브 자료만으로 만들었어요. 개인 작업용 정답은 `eval/gold/local/`에 두고 올리지 않아요.
 
 ## 변경 이력
 | 날짜 | 내용 | PR |
 |---|---|---|
+| 2026-10-26 | 정답 폴더의 문서·판 목록 사본(eval/gold/team_documents_v0.json·team_policy_versions_v0.json)을 지우고, 정답지 빌드가 data/processed/의 정본을 읽게 바꿈. 정답 30문항 내용은 그대로 | (main 직접 반영) |
 | 2026-10-26 | 정답 빌드 스크립트·검수표의 '금융위 5세대 Q&A는 쓰지 않음' 문장을 10/23 채택(PR #25)에 맞게 고침. 정답 내용은 그대로 | (main 직접 반영) |
 | 2026-10-26 | 계산: 7/1 이후 5세대 급여(관리급여) 도수치료를 금융위 5세대 Q&A 6번대로 '급여 통원'(NCALC_BENEFIT_OUTPATIENT + DOSU_MANAGED_BENEFIT, 금액은 계산 안 함)으로. 규칙표 줄 FSC_G5_MANAGED_BENEFIT(근거 Q&A PDF 4쪽)과 규칙 종류 covered_as_benefit 추가, 기준·안내 줄도 doc_ids에 판을 적으면 그 판에만 걸림. 4세대는 보험사 확인 그대로(정답 Q12). 화면에 보이는 사유·주의 문장에서 '(금융위 Q&A 2번)'·'(팀 README 주의 3)'·'(선택 확장)' 같은 근거 메모를 빼고, 5세대 급여 보상 문장에 '통원은 본인부담금의 95% 부담'을 넣음. 규칙 테스트를 정답 Q25 새 입력(치료=도수)에 맞추고 Q25를 정답 인수 테스트에 넣음 | [#25](https://github.com/JJW000719/LG-CNS-KG-Project-2/pull/25) |
 | 2026-10-26 | 규칙 테스트: 정답 Q25 입력에 치료=도수가 들어가(937b7d4) main에서 실패하던 test_version_unknown_does_not_ask_what_may_not_matter를 고침. '치료 모름'은 Q25에서 치료를 지워 테스트 안에서 만들고, Q25는 그대로 계산해 진료일·이력 되묻기를 확인. Q25를 정답 인수 테스트에 넣음. 계산 코드는 그대로 | [#26](https://github.com/JJW000719/LG-CNS-KG-Project-2/pull/26) |

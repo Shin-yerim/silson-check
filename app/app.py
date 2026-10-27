@@ -590,7 +590,13 @@ def main() -> None:
     with st.sidebar:
         st.header("설정")
         mode = st.radio("입력 방식", ["직접 입력", "정답지 예시 불러오기"])
-        use_real = real_answer is not None and st.toggle("검색·LLM 답변 사용", value=True)
+        use_real = real_answer is not None
+        if real_answer is not None:  # 평소엔 늘 켜 둔다. 화면 테스트(비용 없이)나 발표 중 OpenAI가 안 될 때만 끈다
+            with st.expander("개발용 설정"):
+                use_real = st.toggle("검색·LLM 답변 사용", value=True,
+                                     help="끄면 OpenAI를 부르지 않고 규칙표 계산만으로 답해요(근거 검색·문장 생성 없음).")
+            if not use_real:
+                st.warning("검색·LLM 답변이 꺼져 있어요. 규칙표 계산만으로 답해요.")
         if real_answer is None:
             st.info("검색·LLM 답변(answer())이 아직 연결 전이라, 규칙표 계산만으로 답해요.")
 

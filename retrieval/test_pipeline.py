@@ -208,10 +208,10 @@ class PipelineTest(unittest.TestCase):
             self.assertFalse(P.out_of_topic(q), q)  # 실손·치료 맥락이 있거나 주제를 모르면 계산·되묻기로
 
     def test_calc_not_supported_is_not_converted(self):
-        # 아직 계산하지 않는 범위의 예: 같은 날 치료가 다른 항목(일반 외래 + 체외충격파). 정답 30문항에는 이제 이런 문항이 없다
-        # (rules/same-day-items에서 Q13이 not_covered로 계산되도록 바뀜).
+        # 아직 계산하지 않는 범위의 예: 같은 날 다른 치료 중 일부가 계산 범위 밖(일반 외래 + 급여 칸 체외충격파).
+        # 같은 날 다른 치료는 이제 치료마다 계산해 합치지만(rules/mixed-items), 급여 통원이 섞이면 합계를 내지 않는다.
         q10 = self.gold["Q10"].input
-        extra = VisitItem(treatment="eswt", body_parts=["shoulder"], cost_krw=50000, billing_category="nonbenefit")
+        extra = VisitItem(treatment="eswt", body_parts=["shoulder"], cost_krw=50000, billing_category="benefit")
         ui = q10.model_copy(update={"visit": q10.visit.model_copy(update={"items": [extra]})})
         with self.assertRaises(CalcNotSupported):
             self.direct_calc(ui)

@@ -22,7 +22,7 @@ if str(ROOT) not in sys.path:
 from schemas import (  # noqa: E402
     AMOUNT_STATUS_LABELS, ANSWER_LAYER_LABELS, BILLING_LABELS, BODY_PART_LABELS, CAUSE_LABELS, COVERAGE_LABELS,
     DISEASE_LABELS, FACILITY_LABELS, TREATMENT_LABELS, Certificate, CoverageItem, ExperimentConfig, GoldItem,
-    HistoryItem, UserInput, VisitInfo, mask_pii, read_jsonl,
+    HistoryItem, UserInput, VisitInfo, VisitItem, mask_pii, read_jsonl,
 )
 from app import demo_answer  # noqa: E402
 from data.certificate import CertificateRead, read_certificate  # noqa: E402
@@ -206,6 +206,29 @@ def fatigue_confirm(q: str, disease_text: str) -> bool:
     return ans.startswith("예")
 
 
+def same_day_items(vdate: date | None, disease: str | None) -> list[VisitItem]:
+    """같은 날 받은 다른 치료(주사 + 도수 등). 치료마다 영수증 금액을 따로 받는다. 계산은 치료마다 담보를 정해 따로 계산해 합친다."""
+    if not st.checkbox("같은 날 다른 치료도 받았어요 (예: 주사 + 도수치료)"):
+        return []
+    st.caption("치료마다 영수증 금액을 따로 적어 주세요. 영수증 칸은 치료로 정해지면 자동으로 채워요.")
+    rows = st.data_editor(
+        [{"치료": None, "진료비(원)": None, "영수증 칸": None}], num_rows="dynamic", use_container_width=True, key="same_day_items",
+        column_config={
+            "치료": st.column_config.SelectboxColumn("치료", options=list(TREATMENT_LABELS), required=True),
+            "진료비(원)": st.column_config.NumberColumn("진료비(원)", min_value=0, step=1000),
+            "영수증 칸": st.column_config.SelectboxColumn("영수증 칸 (비우면 자동/모름)", options=list(BILLING_LABELS)),
+        },
+    )
+    items = []
+    for r in rows:
+        if not r.get("치료"):
+            continue
+        bill = r.get("영수증 칸") or billing_default(r["치료"], vdate)[0]
+        cost = r.get("진료비(원)")
+        items.append(VisitItem(treatment=r["치료"], cost_krw=int(cost) if cost else None, billing_category=bill, disease=disease))
+    return items
+
+
 def visit_form(generation: int | None = None) -> tuple[str, VisitInfo, list[HistoryItem] | None, list[str]]:
     st.subheader("2. 질문과 진료 정보")
     st.caption("이름·주민번호·전화번호는 적지 마세요.")
@@ -226,8 +249,11 @@ def visit_form(generation: int | None = None) -> tuple[str, VisitInfo, list[Hist
         sev = severity_input(generation)
         fac = st.selectbox("의료기관", opt(FACILITY_LABELS), format_func=lambda k: UNKNOWN if k is None else FACILITY_LABELS[k].split(".")[0])
         cost_known = st.checkbox("진료비를 알아요", value=True)
-        cost = st.number_input("본인이 낸 진료비(원)", min_value=0, value=0, step=1000, disabled=not cost_known)
+        cost = st.number_input("본인이 낸 진료비(원) · 같은 날 다른 치료도 받았으면 이 치료 금액만", min_value=0, value=0, step=1000,
+                               disabled=not cost_known)
         bill = billing_input(treat, vdate)
+
+    extra_items = same_day_items(vdate, disease)
 
     filled: list[str] = []
     if purpose == "fatigue":
@@ -252,7 +278,8 @@ def visit_form(generation: int | None = None) -> tuple[str, VisitInfo, list[Hist
                    for r in rows if r.get("날짜") and r.get("치료")]
     visit = VisitInfo(visit_date=vdate, visit_type=vtype, treatment=treat, cause=cause, body_parts=parts or None,
                       disease=disease, disease_text=mask_pii(disease_text) if disease_text else None, severity=sev,
-                      facility_type=fac, cost_krw=int(cost) if cost_known and cost > 0 else None, billing_category=bill)
+                      facility_type=fac, cost_krw=int(cost) if cost_known and cost > 0 else None, billing_category=bill,
+                      items=extra_items)
     return q, visit, history, filled
 
 

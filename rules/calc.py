@@ -4,7 +4,7 @@
 calculate() 안의 순서(위에서 결과가 정해지면 바로 돌려준다):
   1. 입력 조건: 입원 → OOS_INPATIENT, 판·세대 모름 → ASK_CERTIFICATE(+ 판과 무관한 입원/통원·치료·진료일·이력 되묻기),
      입원/통원 모름 → ASK_VISIT_TYPE, 치료 모름 → ASK_TREATMENT
-  2. 같은 날 치료나 영수증 칸이 다른 항목 → CalcNotSupported
+  2. 같은 날 치료·영수증 칸·면책 여부가 다른 항목 → 항목 묶음마다 1~8을 따로 계산해 합친다(_combine)
   3. 기준·안내 줄(금감원·복지부)로 주의 코드 붙이기. 진료일을 몰라 시행일 전후를 못 가르면 ASK_VISIT_DATE
   4. 7/1 이후 도수치료면 영수증 칸으로 결과 확정(CONTRACT 4.8 표)
   5. 담보 고르기(영수증 칸·중증·원인 모르면 ASK) → 약관 면책(단순 피로)이면 NC_POLICY_EXCLUSION, 약관 제외 항목이면 NC_GEN5_NONSEVERE_EXCLUDED → 가입 확인(ASK_COVERAGES / NC_NO_COVERAGE)
@@ -14,7 +14,7 @@ calculate() 안의 순서(위에서 결과가 정해지면 바로 돌려준다):
   8. 공제(일반 통원은 같은 날 비용을 합쳐 한 번, 3대비급여는 치료마다) → 통원 1회·1일 한도 → 3대비급여 연간 금액 한도 → CalcResult
 
 숫자(공제액·비율·한도·시행일)는 코드에 쓰지 않고 규칙표에서 읽는다. 아직 다루지 않는 범위는 조용히 틀리지 않도록 CalcNotSupported를 낸다.
-아직 안 한 것: 같은 날 치료가 다른 항목, 단순 피로 밖의 약관 면책, 급여 통원.
+아직 안 한 것: 같은 날 다른 치료 중 일부만 계산 범위 밖인 경우(그때는 CalcNotSupported), 단순 피로 밖의 약관 면책, 급여 통원.
 """
 
 import sys
@@ -25,7 +25,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from schemas import CalcInput, CalcResult, Evidence, RuleRow, ratio_amount  # noqa: E402
+from schemas import CalcInput, CalcResult, CounterStatus, Evidence, RuleRow, ratio_amount  # noqa: E402
 from rules.counters import count_fss_eswt, count_managed_dosu, count_policy  # noqa: E402
 
 
@@ -221,13 +221,138 @@ def _managed_dosu(ci: CalcInput, standards: list[RuleRow], warnings: list[str]) 
                    counters=[counter] if counter else [])
 
 
+def _item_key(it) -> tuple:
+    """같은 묶음으로 계산해도 되는 항목인지 가르는 키(치료·영수증 칸·면책 여부). 부위만 다른 항목은 한 묶음이다(정답 Q11)."""
+    return (it.treatment, it.billing_category, it.disease in FATIGUE_DISEASES)
+
+
+def _split_items(ci: CalcInput) -> list[CalcInput]:
+    """같은 날 서로 다른 치료가 섞인 진료를 묶음별 CalcInput으로 나눈다. 진료일·원인·중증 등 나머지 칸은 그대로 쓴다.
+    묶음 순서는 처음 나온 순서."""
+    groups: dict[tuple, list] = {}
+    for it in ci.visit.all_items():
+        groups.setdefault(_item_key(it), []).append(it)
+    out = []
+    for its in groups.values():
+        first, rest = its[0], its[1:]
+        visit = ci.visit.model_copy(update={
+            "treatment": first.treatment, "body_parts": first.body_parts, "disease": first.disease,
+            "disease_text": first.disease_text, "cost_krw": first.cost_krw, "billing_category": first.billing_category,
+            "items": list(rest)})
+        out.append(ci.model_copy(update={"visit": visit}))
+    return out
+
+
+def _first_block(rules: list[RuleRow], doc_id: str, counter_group: str) -> int | None:
+    return next((r.value for r in rules if doc_id in r.doc_ids and r.counter_group == counter_group
+                 and r.param == "first_block_count"), None)
+
+
+def _combine(ci: CalcInput, parts: list[tuple[CalcInput, CalcResult]], rules: list[RuleRow]) -> CalcResult:
+    """묶음별 결과를 하나로 합친다.
+
+    - 하나라도 되물을 것이 있으면 needs_input(묶음들의 되묻기를 모두).
+    - 모두 계산됨·보상 안 됨이면: 하나라도 계산됐으면 computed(금액 합, 보상 안 되는 묶음은 0원), 모두 보상 안 되면 not_covered.
+    - 계산하지 않는 범위(not_calculated 등)가 섞이면 일부만 계산된 금액을 보이지 않도록 CalcNotSupported.
+    - 같은 약관 연간 묶음(예: 4세대 도수·체외충격파·증식치료 합산 50회·350만 원)을 여러 묶음이 함께 쓰면, 묶음마다 센 횟수·금액을
+      합쳐 다시 본다. 합친 회차가 연간 횟수를 넘거나 금액이 남은 한도를 넘으면 CalcNotSupported, 합친 회차가 10회를 넘으면 개선 확인."""
+    # 일반 비급여 통원(3대비급여가 아닌 담보)은 같은 날 비용을 합쳐 공제·통원 한도를 한 번만 적용한다(4세대 '통원 1회당
+    # (외래 및 처방·조제비 합산)' p.77–78, 5세대 비중증 '통원 1일당' p.96–97). 같은 담보로 계산된 묶음은 다시 합쳐 한 번 계산한다.
+    # 담보·공제·한도 줄은 그 담보에서 치료와 무관하므로 합친 항목의 치료 칸은 첫 묶음 치료로 맞춘다(주의 코드는 묶음별 결과에서 가져옴).
+    threes = {c for c, _ in THREE_NONBENEFIT.values()}
+    by_cov: dict[str, list[int]] = {}
+    for i, (_, r) in enumerate(parts):
+        if r.amount_status == "computed" and r.coverage and r.coverage not in threes:
+            by_cov.setdefault(r.coverage, []).append(i)
+    original = [r for _, r in parts]
+    for idx in (ix for ix in by_cov.values() if len(ix) > 1):
+        subs = [parts[i][0] for i in idx]
+        t0 = subs[0].visit.treatment
+        its = [it.model_copy(update={"treatment": t0}) for s in subs for it in s.visit.all_items()]
+        first, rest = its[0], its[1:]
+        merged = subs[0].model_copy(update={"visit": subs[0].visit.model_copy(update={
+            "cost_krw": first.cost_krw, "body_parts": first.body_parts, "items": rest})})
+        parts[idx[0]] = (merged, _calculate_one(merged, rules))
+        for i in idx[1:]:
+            parts[i] = None
+    parts = [p for p in parts if p is not None]
+    results = [r for _, r in parts]
+    warnings = list(dict.fromkeys(w for r in original + results for w in r.warnings))
+    evidence, seen = [], set()
+    for e in (e for r in results for e in r.evidence):
+        key = (e.doc_id, e.page_pdf, e.quote)
+        if key not in seen:
+            seen.add(key)
+            evidence.append(e)
+    rule_ids = list(dict.fromkeys(i for r in results for i in r.rule_ids))
+    counters: list[CounterStatus] = []
+    for c in (c for r in results for c in r.counters):
+        if not any(o.counter_group == c.counter_group and o.period == c.period for o in counters):
+            counters.append(c)
+    common = dict(warnings=warnings, evidence=evidence, rule_ids=rule_ids, counters=counters)
+
+    asks = list(dict.fromkeys(a for r in results if r.amount_status == "needs_input" for a in r.ask_back))
+    if asks:
+        return CalcResult(amount_status="needs_input", ask_back=asks, **common)
+    statuses = {r.amount_status for r in results}
+    if statuses - {"computed", "not_covered"}:
+        raise CalcNotSupported("같은 날 받은 치료 중 일부가 계산하지 않는 범위라 합계를 내지 않아요(치료별로 나눠 확인)")
+    if statuses == {"not_covered"}:
+        return CalcResult(amount_status="not_covered", reason=results[0].reason, **common)
+
+    # 같은 약관 연간 묶음을 함께 쓴 묶음끼리 다시 센다(묶음별 계산은 서로를 모르고 셌다).
+    shared: dict[str, list[tuple[CalcInput, CalcResult, CounterStatus]]] = {}
+    for sub, r in parts:
+        for c in r.counters:
+            if c.period == "policy_year" and r.amount_status == "computed":
+                shared.setdefault(c.counter_group, []).append((sub, r, c))
+    ask_back = list(dict.fromkeys(a for r in results for a in r.ask_back))
+    for group, members in shared.items():
+        if len(members) < 2:
+            continue
+        c0 = members[0][2]
+        last = c0.used_count + sum(len(sub.visit.all_items()) for sub, _, _ in members)
+        if c0.count_limit is not None and last > c0.count_limit:
+            raise CalcNotSupported("같은 날 여러 치료를 합치면 연간 횟수 한도를 넘어요(치료별로 나눠 확인)")
+        if c0.amount_limit_krw is not None:
+            left = c0.amount_limit_krw - (c0.used_amount_krw or 0)
+            if sum(r.amount_krw for _, r, _ in members) > left:
+                raise CalcNotSupported("같은 날 여러 치료를 합치면 연간 금액 한도를 넘어요(치료별로 나눠 확인)")
+        first = _first_block(rules, ci.doc_id, group)
+        if first is not None and last > first and "POLICY_REVIEW_10" not in warnings:
+            warnings.append("POLICY_REVIEW_10")
+            ask_back = ["ASK_IMPROVEMENT"] + ask_back
+    amount = sum(r.amount_krw for r in results if r.amount_status == "computed")
+    formula = " + ".join(f"({r.formula})" if r.amount_status == "computed" else "0" for r in results)
+    coverages = {r.coverage for r in results}
+    return CalcResult(amount_status="computed", amount_krw=amount, formula=formula,
+                      deductible_krw=sum(r.deductible_krw or 0 for r in results),
+                      coverage=coverages.pop() if len(coverages) == 1 else None,
+                      ask_back=list(dict.fromkeys(ask_back)), **common)
+
+
 def calculate(calc_input: CalcInput, rules: list[RuleRow]) -> CalcResult:
     """CalcInput 한 건의 예상 보험금을 계산한다. rules는 load_rule_table()로 읽은 규칙표 전체.
+
+    같은 날 치료·영수증 칸·면책 여부가 다른 항목이 섞이면, 묶음마다 따로 계산해(각자의 담보·공제·한도) 합친다.
 
     돌려주는 것: 언제나 CalcResult. 예외는 둘뿐이다.
     - CalcNotSupported: 아직 계산하지 않는 범위. 흐름이 잡아 안내 문장으로 바꾼다.
     - RuleTableError: 규칙표가 모호함. 규칙표를 고쳐야 한다.
     """
+    ci, v = calc_input, calc_input.visit
+    items = v.all_items()
+    mixed = len({_item_key(it) for it in items}) > 1
+    # 묶음으로 나누기 전에 진료 전체에 걸리는 조건(입원·판 모름·통원 모름·치료 모름)은 한 번만 본다.
+    if mixed and v.visit_type != "inpatient" and ci.doc_id is not None and ci.generation is not None \
+            and v.visit_type is not None and all(it.treatment is not None for it in items):
+        parts = [(sub, _calculate_one(sub, rules)) for sub in _split_items(ci)]
+        return _combine(ci, parts, rules)
+    return _calculate_one(ci, rules)
+
+
+def _calculate_one(calc_input: CalcInput, rules: list[RuleRow]) -> CalcResult:
+    """치료·영수증 칸·면책 여부가 같은 항목들만 있는 진료 한 건을 계산한다(calculate()가 나눠서 부른다)."""
     ci, v = calc_input, calc_input.visit
 
     # 1. 입력 조건. 입원은 어느 판이든 범위 밖이라 가장 먼저 본다. 판·세대를 모르면 어느 약관 줄도 고를 수 없다.
@@ -242,9 +367,9 @@ def calculate(calc_input: CalcInput, rules: list[RuleRow]) -> CalcResult:
     if any(it.treatment is None for it in items):
         return CalcResult(amount_status="needs_input", ask_back=["ASK_TREATMENT"])
 
-    # 2. 같은 날 치료·영수증 칸·면책 여부(단순 피로)가 다른 항목이 섞이면 항목별 판정·합치기가 필요하다(아직 안 함).
-    #    이 셋이 모두 같아야 아래 판정을 첫 항목으로 해도 항목 순서와 무관하다. 부위만 다른 것(정답 Q11)은 그대로 계산한다.
-    if len({(it.treatment, it.billing_category, it.disease in FATIGUE_DISEASES) for it in items}) > 1:
+    # 2. 같은 날 치료·영수증 칸·면책 여부가 다른 항목은 calculate()가 묶음으로 나눠 이 함수를 부른다.
+    #    여기 들어온 항목은 이 셋이 모두 같아 첫 항목으로 판정해도 순서와 무관하다. 부위만 다른 것(정답 Q11)은 그대로 계산한다.
+    if len({_item_key(it) for it in items}) > 1:
         raise CalcNotSupported("같은 날 치료·영수증 칸·면책 여부가 다른 항목을 판정·합치는 계산 전이에요(visit.items)")
 
     # 3. 기준·안내는 금액을 바꾸지 않고 주의 코드(답변 ②층)만 붙인다.

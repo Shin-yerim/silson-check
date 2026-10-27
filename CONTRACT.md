@@ -1,6 +1,7 @@
 # 실손Check 데이터 형식 약속
 
-> **상태:** 초안 v0.5 (2026-10-23 밤 · v0.4는 같은 날 · v0.3은 10-22 저녁 · v0.2는 같은 날 낮 · v0.1은 10-21) · 팀 검토 전 · 작성 정재우
+> **상태:** 초안 v0.6 (2026-10-27 · v0.5는 10-23 밤 · v0.4는 같은 날 · v0.3은 10-22 저녁 · v0.2는 같은 날 낮 · v0.1은 10-21) · 팀 검토 전 · 작성 정재우
+> **v0.6에서 바뀐 것:** 약관 자동 수집 에이전트용 기록 2개를 더했어요. `FetchedPolicy`(가져온 약관 PDF와 표지 정보, 화면·연결 → 데이터)와 `AgentRun`(진행 상황, 화면에 보임), 단계 코드 `AgentStage`(8장). 기존 기록은 그대로예요(4.12, 3장 끝).
 > **v0.5에서 바뀐 것:** 입력 정리가 내놓는 `ExtractedInput`에 질병 코드 `disease`를 더했어요. v0.4는 '입력 정리가 단순 피로를 코드로 바꾼다'고 적었지만 그 코드를 담을 칸이 없었어요. 주제 밖 질문은 `answer()`가 질문 문장으로 판정해 `OOS_TOPIC`으로 답해요(#22의 키워드 판정, 3장·10장 22번, 정답 Q28). 횟수 현황(`CounterStatus`)은 기간 코드로 답변 층을 나눠요(약관 보험연도 = ①, 금감원·복지부 기간 = ②, 4.8).
 > **v0.4에서 바뀐 것:** 질병 코드 `simple_fatigue`(단순한 피로·권태, 약관 면책 판정용)와 규칙 종류 `excluded_simple_fatigue`를 더했어요. 질문 문장의 '피곤해서', '피로 풀려고' 같은 말은 입력 정리가 이 코드로 바꿔 화면에서 확인받아요(정답 Q17).
 > **v0.3에서 바뀐 것:** 세대 1~5 허용(증권만으로 1~3세대 판정), 질문 문장에서 칸을 뽑는 `ExtractedInput`, 사유 코드 2개(`NCALC_MANAGED_UNCONFIRMED`·`NCALC_OUT_OF_CALC_RANGE`), 4세대 일반 비급여 통원·5세대 중증 통원 규칙 줄, 쪽 번호·판매 기간·상품코드를 팀 드라이브 파일 기준으로 확정, 정답을 팀용(`gold_team_v0.jsonl`)과 로컬용으로 분리. [호환 깨짐] 코드 이름 둘이 바뀌었어요: `GEN4_MANAGED_UNCONFIRMED` → `MANAGED_UNCONFIRMED`, 문서 id `FSS_ESWT_2606` → `FSS_ESWT_2607`.
@@ -130,6 +131,16 @@ silson-check/
   - 셋 다 기본값이 없고 모든 칸이 필수라, OpenAI strict 모드의 구조화 출력에 바로 쓸 수 있어요(`python schemas.py --json-schema AnswerDraft`). openai 3.8.0의 strict 변환(`additionalProperties: false`, 모든 칸 required)과 langchain-openai 1.7.2의 `with_structured_output(..., method="json_schema", strict=True)` 바인딩을 호출 없이 확인했어요(2026-10-22). 실제 호출도 확인했어요(2026-10-22, gpt-4o-mini-2024-07-18, 각 1회): 두 모양 모두 strict로 파싱됐고, `AnswerDraft`는 계산 결과의 금액(84,000원)을 그대로 옮겼으며 흐름이 `Answer`로 바꿔 검증을 통과했어요. 다만 프롬프트 v0에서는 ② 층(금감원 기준)을 빼먹고 반말로 답해서, 검색·답변 담당이 `prompt_version`을 올리며 손봐야 해요. `ExtractedNumbers`는 7개 중 5개만 규칙표와 맞았어요(3만 원 공제를 `cap_per_visit_krw`로, 부위당 6회를 `first_block_count`로 잘못 분류). 10장 1번(규칙표 계산)의 근거예요.
 - **금액 문장:** 계산 결과가 있는 실험이면, 흐름이 `AnswerDraft`의 금액 칸을 `CalcResult`로 덮어써요. 금액 문장도 코드가 `CalcResult`로 만들어요.
 - **되묻기 문장:** 코드표의 템플릿으로 만들어요(`ask_back_text(codes)`).
+- **약관 자동 수집 에이전트(v0.6):** 판 고르기가 `OOS_VERSION`(목록에 없는 판)이면 `run_agent(certificate)`(`agent/run.py`, 화면·연결)가 아래를 차례로 불러요. 각 단계가 남기는 것은 기존 기록(`SourceDoc`·`PolicyVersion`·`Chunk`·`RuleRow`) 그대로예요(4.12).
+
+  | 단계 | 함수 (파일) | 받는 것 | 돌려주는 것 | 담당 |
+  |---|---|---|---|---|
+  | 가져오기 | `fetch_policy_pdf(product_name, version_label)` · `accept_uploaded_pdf(file, certificate)` (`agent/fetch.py`) | 상품명·판 / 사용자가 올린 PDF | `FetchedPolicy` | 화면·연결 |
+  | 읽기·등록 | `register_policy(fetched)` (`data/register.py`) | `FetchedPolicy` | 새 문서 id (예: `KB_4G_2510`). 문서·판 목록과 조각에 더함, `supported=true` | 데이터·증권 |
+  | 규칙 자동 확인 | `draft_rules(doc_id)` (`rules/draft.py`) | 문서 id | 걸린 rule_id 목록(비면 통과). 통과하면 그 판 규칙 줄을 `rule_table.csv`에 더함 | 규칙·계산 |
+
+  - 자동 확인: 같은 세대 기존 판 규칙 줄마다 인용 문장이 새 PDF에 글자 그대로 있고 숫자가 같은지 봐요. 모두 통과하면 `ready`(금액까지), 하나라도 걸리면 `amount_on_hold`예요. 걸린 판의 규칙 줄은 `rule_table.csv`에 넣지 않고 따로 둬서(예: `rules/drafts/KB_4G_2510.csv`), 계산은 규칙 줄이 없을 때처럼 `NCALC_OUT_OF_CALC_RANGE`로 답하고 근거·주의점은 그대로 나와요. 새 사유 코드는 만들지 않아요.
+  - 금액은 여전히 규칙표와 계산 코드로만 나와요. LLM은 규칙 숫자를 만들지 않아요.
 
 ## 4. 기록 정의
 
@@ -672,6 +683,32 @@ LLM 출력 모양은 두 가지예요.
 - 비용: `prompt_tokens`, `completion_tokens`
 - 평균은 `None`이 아닌 문항만으로 내고, 몇 문항으로 냈는지 `note`에 적어요.
 
+### 4.12 약관 자동 수집 `FetchedPolicy` · `AgentRun` (v0.6)
+
+`FetchedPolicy`는 가져온 약관 PDF 한 개예요. 화면·연결이 만들어 데이터의 `register_policy()`에 넘겨요.
+
+| 칸 | 형식 | 필수 | 뜻 |
+|---|---|---|---|
+| `product_name` | str | ✔ | 표지 상품명. 예: `KB손보 실손의료비보장보험(무배당)(25.10)` |
+| `version_label` | `YY.MM` | ✔ | 표지 판 이름. 증권의 판과 다르면 가져오기를 실패로 끝내요 |
+| `product_code` | str | | 표지 보종 코드 |
+| `sale_from` · `sale_to` | date | | 판매 기간. 공시 목록에서 알 때만(표지에는 없음) |
+| `file` · `pages` | str · int | ✔ | `data/raw/약관/` 아래 경로와 쪽 수 |
+| `source` | `kb_site` / `upload` | ✔ | 상품공시실 자동 수집 / 사용자가 올림 |
+| `source_url` · `fetched_at` | str · datetime | `fetched_at` ✔ | 출처와 가져온 때 |
+
+`AgentRun`은 에이전트 진행 상황 한 건이에요. 화면이 `stage`를 보여 줘요(8장 `AgentStage`).
+
+| 칸 | 형식 | 필수 | 뜻 |
+|---|---|---|---|
+| `version_label` | `YY.MM` | ✔ | 가져오려는 판 |
+| `stage` | `AgentStage` | ✔ | `fetching` → `registering` → `checking_rules` → `ready` / `amount_on_hold`, 어디서든 `failed` |
+| `doc_id` | DocId | `ready`·`amount_on_hold`면 ✔ | 등록된 새 판 |
+| `fetched` | `FetchedPolicy` | | 가져온 약관 |
+| `failed_rules` | list[RuleId] | `amount_on_hold`면 ✔ | 자동 확인에 걸린 규칙(기존 판 rule_id) |
+| `message` | str | `failed`면 ✔ | 사용자에게 보일 한 줄 |
+| `updated_at` | datetime | ✔ | |
+
 ## 5. 판 고르기 규칙
 
 1. 증권이 없거나, 증권에 상품명도 계약일도 없으면 `status=ask`, `ASK_CERTIFICATE`예요(정답 Q25).
@@ -772,6 +809,17 @@ LLM 출력 모양은 두 가지예요.
 | `not_calculated` | 보상은 되지만 이 서비스가 금액을 계산하지 않음 (예: 7/1 이후 급여로 받은 도수치료) |
 | `withheld` | 근거끼리 맞지 않아 보류 (지금은 해당 사례가 없어 정답에 넣지 않음) |
 | `out_of_scope` | 범위 밖 (예: 타사 계약, 1~3세대, 지원하지 않는 판, 입원) |
+
+#### AgentStage 에이전트 단계
+
+| 코드 | 뜻 |
+|---|---|
+| `fetching` | 약관 찾는 중 |
+| `registering` | 약관 읽고 등록하는 중 |
+| `checking_rules` | 계산 규칙 확인하는 중 |
+| `ready` | 사용 가능 (자동 확인 통과) |
+| `amount_on_hold` | 금액 보류 (규칙 자동 확인에 걸림, 근거·주의점은 답함) |
+| `failed` | 실패 |
 
 #### TreatmentCode 치료
 
@@ -1008,6 +1056,8 @@ LLM 출력 모양은 두 가지예요.
    | `CalcResult` | 검색·평가 |
    | `Answer` | 화면·평가 |
    | `GoldItem` | 모두 |
+   | `FetchedPolicy` | 데이터 |
+   | `AgentRun` | 화면 |
 
 5. 코드 이름을 바꾸거나 없애면 `eval/gold/gold_team_v0.jsonl`(빌드 스크립트로 다시 만듦), `rule_table.csv`, `aliases.csv`도 같은 PR에서 고쳐요. `read_jsonl`·`load_rule_table`로 다시 읽어 확인해요. 자체 점검은 예시만 보기 때문에 실제 파일은 이렇게 확인해야 해요.
 

@@ -34,6 +34,9 @@ CHUNKS = ROOT / "data" / "processed" / "chunks.jsonl"
 RULES = ROOT / "rules" / "rule_table.csv"
 
 CONFIG_ID = "app_demo"
+# 횟수 현황 이름(규칙표 counter_group에 든 말 → 화면 이름). 같은 날 여러 치료면 현황이 여러 줄이라 구분한다.
+COUNTER_NAMES = {"MSK": "도수·체외충격파·증식치료", "INJ": "비급여 주사", "MRI": "MRI", "OUT": "통원", "FSS_ESWT": "금감원 체외충격파 기준",
+                 "MOHW_DOSU": "관리급여 도수"}
 UNKNOWN_TEXT = "보험사의 의료자문과 내부 심사 결과는 알 수 없어요. 실제 지급액은 심사에 따라 달라질 수 있어요."
 
 
@@ -81,7 +84,8 @@ def _amount_text(r: CalcResult) -> str:
             lines.append(f"계산: {r.formula}")
         for c in r.counters:
             if c.count_limit is not None:
-                lines.append(f"한도 현황: 이번 치료 전 {c.used_count}회 사용 / 연 {c.count_limit}회")
+                what = next((name for key, name in COUNTER_NAMES.items() if key in (c.counter_group or "")), "")
+                lines.append(f"한도 현황{f'({what})' if what else ''}: 이번 치료 전 {c.used_count}회 사용 / 연 {c.count_limit}회")
         return "\n".join(lines)
     if r.reason:
         return REASON_INFO[r.reason][1]

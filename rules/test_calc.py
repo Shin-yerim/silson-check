@@ -324,8 +324,9 @@ class NotSupportedGuardTest(unittest.TestCase):
         GoldItemsTest.setUpClass.__func__(cls)
         cls.q10 = calc_input_from_gold(cls.gold["Q10"], cls.generations)
 
-    def test_same_day_different_treatments(self):
-        ci = vary(self.q10, cost_krw=None, items=[VisitItem(treatment="eswt", body_parts=["shoulder"], billing_category="nonbenefit")])
+    def test_same_day_part_out_of_range(self):
+        """같은 날 다른 치료 중 일부가 계산하지 않는 범위(급여 통원)면 일부만 계산한 합계를 내지 않는다."""
+        ci = vary(self.q10, items=[VisitItem(treatment="eswt", body_parts=["shoulder"], billing_category="benefit", cost_krw=50000)])
         with self.assertRaises(CalcNotSupported):
             calculate(ci, self.rules)
 
@@ -481,13 +482,16 @@ class ReviewFixesTest(unittest.TestCase):
         cls.q09 = calc_input_from_gold(cls.gold["Q09"], cls.generations)  # 4세대 체외충격파 어깨 10만, 계약 3/10
 
     # 1. 같은 날 항목: 단순 피로 면책을 첫 항목만 보던 문제(순서만 바꿔도 140,000원 ↔ 보상 안 됨)
-    def test_same_day_fatigue_mixed_stops_in_either_order(self):
+    def test_same_day_fatigue_mixed_same_in_either_order(self):
+        """피로 항목만 빼고 계산한다. 순서를 바꿔도 같다(전에는 첫 항목만 보고 140,000원 ↔ 보상 안 됨으로 갈렸다)."""
         other = VisitItem(treatment="outpatient_general", cost_krw=100000, billing_category="nonbenefit")
         tired = other.model_copy(update={"disease": "simple_fatigue"})
-        for name, ci in (("피로가 둘째", vary(self.q10, items=[tired])),
-                         ("피로가 첫째", vary(self.q10, disease="simple_fatigue", items=[other]))):
-            with self.subTest(name), self.assertRaises(CalcNotSupported):
-                calculate(ci, self.rules)
+        q10 = vary(self.q10, cost_krw=100000)
+        for name, ci in (("피로가 둘째", vary(q10, items=[tired])),
+                         ("피로가 첫째", vary(q10, disease="simple_fatigue", items=[other]))):
+            with self.subTest(name):
+                r = calculate(ci, self.rules)
+                self.assertEqual((r.amount_status, r.amount_krw), ("computed", 70000))  # 100,000 - max(30,000, 30,000)
 
     def test_same_day_all_fatigue_not_covered(self):
         tired = VisitItem(treatment="outpatient_general", disease="simple_fatigue", cost_krw=100000, billing_category="nonbenefit")
@@ -576,3 +580,58 @@ class RuleTableTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SameDayMixedTest(unittest.TestCase):
+    """같은 날 서로 다른 치료: 치료마다 담보를 정해 따로 계산하고 합친다(이윤지, 10/27).
+    3대비급여는 치료마다 공제, 일반 비급여 통원은 같은 날 합쳐 한 번 공제, 보상 안 되는 치료는 0원."""
+
+    @classmethod
+    def setUpClass(cls):
+        GoldItemsTest.setUpClass.__func__(cls)
+        cls.q10 = calc_input_from_gold(cls.gold["Q10"], cls.generations)  # 4세대 26.02, 질병 일반 비급여 통원
+
+    def visit4(self, treatment, cost, items, history=()):
+        nb = "nonbenefit"
+        # 7/1 전 진료: 7/1 이후 비급여 도수는 복지부 안내로 보상 안 됨이라(정답 Q15) 합치기 시험에 섞이지 않게
+        return vary(self.q10, visit_date=date(2026, 6, 20), treatment=treatment, cost_krw=cost, billing_category=nb, body_parts=None,
+                    items=[VisitItem(treatment=t, cost_krw=c, billing_category=nb, body_parts=["shoulder"] if t == "eswt" else None)
+                           for t, c in items])
+
+    def test_general_plus_three(self):
+        """진찰 10만(일반: 10만 - max(3만, 3만)) + 체외충격파 10만(3대비급여: 10만 - max(3만, 3만)) = 14만."""
+        r = calculate(self.visit4("outpatient_general", 100000, [("eswt", 100000)]).model_copy(update={"history": []}), self.rules)
+        self.assertEqual((r.amount_status, r.amount_krw), ("computed", 140000))
+
+    def test_three_different_groups(self):
+        """도수 10만(7만) + 주사 5만(5만 - max(3만, 1.5만) = 2만) = 9만. 각자 담보 줄로 공제."""
+        r = calculate(self.visit4("manual_therapy", 100000, [("injection", 50000)]).model_copy(update={"history": []}), self.rules)
+        self.assertEqual((r.amount_status, r.amount_krw), ("computed", 90000))
+
+    def test_general_items_share_one_deductible(self):
+        """일반 통원끼리는 합쳐 한 번 공제: (2만 + 3만) - max(3만, 1.5만) = 2만. 따로 하면 0 + 0이 된다."""
+        r = calculate(self.visit4("outpatient_general", 20000, [("msk_physio_other", 30000)]).model_copy(update={"history": []}), self.rules)
+        self.assertEqual((r.amount_status, r.amount_krw), ("computed", 20000))
+
+    def test_shared_three_group_counts_together(self):
+        """도수·체외충격파는 같은 연간 묶음: 이전 9회 + 오늘 2회 = 11회째라 개선 확인을 함께 묻는다."""
+        ci = self.visit4("manual_therapy", 100000, [("eswt", 100000)])
+        hist = [HistoryItem(date=ci.visit.visit_date - timedelta(days=7 * (k + 1)), treatment="manual_therapy",
+                            billing_category="nonbenefit", paid_krw=70000) for k in range(9)]
+        r = calculate(ci.model_copy(update={"history": hist}), self.rules)
+        self.assertEqual((r.amount_status, r.amount_krw), ("computed", 140000))
+        self.assertIn("ASK_IMPROVEMENT", r.ask_back)
+        self.assertIn("POLICY_REVIEW_10", r.warnings)
+
+    def test_after_0701_dosu_is_zero_part(self):
+        """7/1 이후 비급여 도수는 보상 안 됨(0원)이고, 같은 날 진찰은 그대로 계산: 10만 - max(3만, 3만) = 7만."""
+        ci = vary(self.visit4("outpatient_general", 100000, [("manual_therapy", 100000)]), visit_date=date(2026, 8, 18))
+        r = calculate(ci.model_copy(update={"history": []}), self.rules)
+        self.assertEqual((r.amount_status, r.amount_krw), ("computed", 70000))
+        self.assertIn("DOSU_PERSONAL_NONBENEFIT", r.warnings)
+
+    def test_missing_cost_asks(self):
+        r = calculate(self.visit4("outpatient_general", None, [("manual_therapy", None)]).model_copy(update={"history": []}), self.rules)
+        self.assertEqual(r.amount_status, "needs_input")
+        self.assertIn("ASK_COST", r.ask_back)
+

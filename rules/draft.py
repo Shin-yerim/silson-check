@@ -24,10 +24,14 @@
 **그 줄의 조각 전체 글이 옛 판과 같아야** 통과한다(인용 밖에서 '다만, … 보상하지 않습니다'가 더해진 것도 걸리게, 10/27 결정).
 줄의 값은 '3만원'·'30%'·'50회'처럼 그 인용 문장 안에 있어야 한다. 인용이 빈 줄(공제 비율·연간 횟수)은
 같은 쪽·같은 조항의 인용 있는 줄이 모두 통과하고 그 인용 안에 값이 있어야 통과한다.
+줄과 별개로 판 단위 확인(version_flags)도 한다: 문서 전체에서 조항이 더해지거나 빠졌는지, 규칙이 인용하는 특약의
+조항 글(날짜 예시 뺌)이 인용 밖에서 달라졌는지, PDF 표지의 보종·판 이름이 판 목록과 같은지. 줄 확인은 인용 조각만
+보므로 그 밖의 변화와 비슷한 다른 상품 PDF를 여기서 건다. 걸리면 줄이 모두 통과해도 금액을 보류한다.
 - 모두 통과 → 규칙표(rules/rule_table.csv)에 status=verified, checked_by=자동확인으로 넣는다. 금액까지 답한다.
 - 하나라도 걸림 → 규칙표에 넣지 않고 rules/drafts/<doc_id>.csv에 따로 둔다. 규칙 줄이 없으니 계산은 금액 없이
   답하고(NCALC_OUT_OF_CALC_RANGE), 근거·주의점은 기존 흐름이 답한다. 사람은 걸린 줄(status=draft)만 고쳐
-  verified·checked_by로 바꾼 뒤 accept로 옮긴다.
+  verified·checked_by로 바꾼 뒤 accept로 옮긴다. 판 단위 확인에 걸린 내용은 rules/drafts/<doc_id>_판확인.txt에
+  적히고, 사람이 읽고 지워야 accept가 된다.
 금액은 여전히 규칙표와 계산 코드로만 나온다. 자동 확인에는 LLM을 쓰지 않는다.
 """
 
@@ -87,6 +91,26 @@ REASONS = {
     "sibling_flagged": ("인용이 빈 줄인데 같은 쪽·같은 조항의 인용 있는 줄이 걸렸어요", MARK_SIBLING),
     "standard_quote_missing": ("기준 줄의 인용 문장을 그 기준 문서에서 못 찾았어요", MARK_STANDARD),
 }
+
+# 판 단위 확인(줄과 별개, version_flags). 걸리면 줄이 모두 통과해도 규칙표에 넣지 않고 rules/drafts/에 둔다.
+# 줄 확인은 '규칙이 인용하는 조각'만 보므로, 인용하지 않는 곳에 조항이 더해지거나 바뀐 것과 다른 상품의 PDF는 여기서 건다.
+VERSION_REASONS = {
+    "article_added": "옛 판에 없던 조항이 새 판에 있어요(규칙이 인용하지 않는 곳이라 줄 확인에는 안 걸려요)",
+    "article_removed": "옛 판에 있던 조항이 새 판에 없어요",
+    "article_changed": "규칙이 인용하는 특약에서 조항 글이 옛 판과 달라요(인용 밖, 날짜 예시는 뺌)",
+    "cover_mismatch": "표지의 보종·판 이름이 판 목록과 달라요(다른 상품·판의 PDF일 수 있어요)",
+    "cover_unreadable": "표지에서 보종·판 이름을 읽지 못했어요",
+}
+# 판 확인에 걸린 내용을 적어 두는 파일(rules/drafts/<doc_id>_판확인.txt). 사람이 읽고 지워야 accept가 된다.
+VERSION_NOTE_SUFFIX = "_판확인.txt"
+# 조항 이름 뒤의 조각 경계 표시(①~④·④1~8호 등). 조항 하나가 여러 조각으로 나뉘어 있어 조항 단위로 합친다.
+ARTICLE_TAIL_RE = re.compile(r"[①-⑳].*$")
+# 조항 글 비교에서 빼는 날짜 예시(판마다 바뀜). 금액·횟수·비율 숫자는 남긴다.
+DATE_RE = re.compile(r"\d{4}\.\s?\d{1,2}\.\s?\d{1,2}\.?|\d{4}년")
+# 표지: '보종 25369 | 장기상품개발파트 2026년 7월 제작' / 'KB손보 실손의료비보장보험(무배당)(26.07)'
+COVER_CODE_RE = re.compile(r"보종\s*(\d{4,6})")
+COVER_LABEL_RE = re.compile(r"\((\d{2}\.\d{2})\)")
+COVER_PAGES = 3
 
 # 새 판 줄 rule_id = 옛 줄 id + _V + 판 doc_id 끝(예: G4_3NB_MSK_DED_FIXED_V2510). 옮긴 줄을 또 옮기면 꼬리를 바꾼다.
 VERSION_TAIL_RE = re.compile(r"_V\d{4}$")
@@ -367,20 +391,34 @@ class Flag:
 
 
 @dataclass
+class VersionFlag:
+    """판 단위로 걸린 것 하나(줄이 아니라 판 전체에 붙는다)."""
+    reason: str                 # VERSION_REASONS의 키
+    detail: str
+
+
+@dataclass
 class DraftCheck:
     """draft_rules()가 돌려주는 자동 확인 결과."""
     doc_id: str
     source_doc_id: str
-    passed: bool                                    # 모든 줄이 통과했나 → 금액까지 답함
+    passed: bool                                    # 모든 줄이 통과하고 판 확인도 걸린 것이 없나 → 금액까지 답함
     rows: int                                       # 옮긴 줄 수
     flagged: list[Flag] = field(default_factory=list)    # 걸린 줄 목록 → 사람은 이것만 확인
+    version_flags: list[VersionFlag] = field(default_factory=list)   # 판 단위로 걸린 것(조항 추가·변경, 표지 불일치)
     written_to: str | None = None                   # 쓴 파일. 통과면 rules/rule_table.csv, 걸리면 rules/drafts/<doc_id>.csv
 
     def summary(self) -> str:
-        head = (f"{self.doc_id}: {self.source_doc_id}의 규칙 {self.rows}줄을 옮겨 "
-                + ("모두 자동 확인 통과 → 금액까지 답해요" if self.passed
-                   else f"{len(self.flagged)}줄이 걸림 → 금액은 보류하고 근거·주의점만 답해요"))
-        lines = [head] + [f"  걸림 {f.rule_id:34} {REASONS[f.reason][0]}: {f.detail}" for f in self.flagged]
+        if self.passed:
+            tail = "모두 자동 확인 통과 → 금액까지 답해요"
+        elif self.flagged:
+            tail = f"{len(self.flagged)}줄이 걸림" + (f", 판 확인 {len(self.version_flags)}건" if self.version_flags else "") \
+                + " → 금액은 보류하고 근거·주의점만 답해요"
+        else:
+            tail = f"줄은 모두 통과했지만 판 확인 {len(self.version_flags)}건이 걸림 → 금액은 보류하고 근거·주의점만 답해요"
+        head = f"{self.doc_id}: {self.source_doc_id}의 규칙 {self.rows}줄을 옮겨 {tail}"
+        lines = [head] + [f"  판 확인 {VERSION_REASONS[f.reason]}: {f.detail}" for f in self.version_flags] \
+            + [f"  걸림 {f.rule_id:34} {REASONS[f.reason][0]}: {f.detail}" for f in self.flagged]
         if self.written_to:
             lines.append(f"쓴 파일: {self.written_to}")
         return "\n".join(lines)
@@ -512,26 +550,175 @@ def make_drafts(new_doc_id: str, rules: list[RuleRow], versions: list[PolicyVers
     return src.doc_id, [drafts[r.rule_id] for r in source_rows if r.rule_id in drafts]
 
 
-def check_result(doc_id: str, source_doc_id: str, drafts: list[Draft]) -> DraftCheck:
+# ---------------------------------------------------------------------------
+# 판 단위 확인: 조항 추가·삭제·변경(인용 밖), 표지 보종·판 이름
+# ---------------------------------------------------------------------------
+
+def version_note_path(doc_id: str, drafts_dir: Path = DRAFTS_DIR) -> Path:
+    return Path(drafts_dir) / f"{doc_id}{VERSION_NOTE_SUFFIX}"
+
+
+def article_key(c: Chunk) -> tuple[str, str] | None:
+    """조각이 속한 (약관 이름, 조항 이름). 조각 경계 표시를 떼어 조항 하나로 모은다. 조항이 없는 조각(제목·표지)은 None."""
+    if not c.article:
+        return None
+    return _compact(c.section), ARTICLE_TAIL_RE.sub("", _compact(c.article))
+
+
+def structure_norm(text: str | None) -> str:
+    """조항 글 비교용 모양. 띄어쓰기·문장부호·표 칸 구분은 지우고 날짜 예시는 #으로. 금액·횟수·비율 숫자는 남긴다."""
+    return re.sub(r"[^가-힣A-Za-z0-9%#]", "", DATE_RE.sub("#", text or ""))
+
+
+def article_body(c: Chunk, key: tuple[str, str]) -> str:
+    """조각 글의 비교용 모양. 조각마다 첫 줄에 되풀이되는 조항 제목은 뺀다(조각 경계가 옮겨지면 제목 위치만 달라지므로)."""
+    first, _, rest = (c.text or "").partition("\n")
+    if structure_norm(first) == structure_norm(key[1]):
+        return structure_norm(rest)
+    return structure_norm(c.text)
+
+
+def article_texts(chunks: list[Chunk]) -> dict[tuple[str, str], tuple[int, str]]:
+    """조항 → (첫 쪽, 조항 글 전체). 문서 차례대로 조각 글을 이어 붙인다."""
+    out: dict[tuple[str, str], tuple[int, str]] = {}
+    for c in sorted(chunks, key=lambda c: (c.page_pdf, c.chunk_id)):
+        key = article_key(c)
+        if key is None:
+            continue
+        page, text = out.get(key, (c.page_pdf, ""))
+        out[key] = (page, text + article_body(c, key))
+    return out
+
+
+def context_diff(old: str, new: str, limit: int = 3, around: int = 12) -> str:
+    """두 글의 다른 곳을 앞뒤 글자와 함께. 조항 글은 길어서 다른 글자만 보이면('9' → '8') 사람이 어디인지 모른다."""
+    ops = [op for op in difflib.SequenceMatcher(None, old, new, autojunk=False).get_opcodes() if op[0] != "equal"]
+    parts = []
+    for tag, i1, i2, j1, j2 in ops[:limit]:
+        a = old[max(0, i1 - around):i2 + around]
+        b = new[max(0, j1 - around):j2 + around]
+        parts.append(f"'{a}' → '{b}'" if tag == "replace" else (f"'{a}' 빠짐" if tag == "delete" else f"'{b}' 더해짐"))
+    return "; ".join(parts) + (f" 외 {len(ops) - limit}곳" if len(ops) > limit else "")
+
+
+def sections_at(chunks: list[Chunk], page: int) -> set[str]:
+    return {_compact(c.section) for c in chunks if c.section and c.page_pdf <= page <= (c.page_pdf_end or c.page_pdf)}
+
+
+def _article_names(keys, texts, limit: int = 5) -> str:
+    names = [f"{k[1]} (p.{texts[k][0]})" for k in keys]
+    return ", ".join(names[:limit]) + (f" 외 {len(names) - limit}개" if len(names) > limit else "")
+
+
+def structure_flags(src_doc_id: str, new_doc_id: str, chunks_by_doc: dict[str, list[Chunk]],
+                    policy_rows: list[RuleRow]) -> list[VersionFlag]:
+    """옛 판과 새 판의 조항 짜임을 견준다. 줄 확인이 보지 않는 곳을 보려는 것이다.
+    - 문서 전체에서 조항이 더해지거나 빠졌으면 건다(규칙이 인용하지 않는 조항도).
+    - 규칙이 인용하는 특약(약관 이름)에서는 조항 글 전체(날짜 예시 뺌)가 다르면 건다. 인용 조각 밖의 변화를 잡는다."""
+    old_chunks, new_chunks = chunks_by_doc.get(src_doc_id, []), chunks_by_doc.get(new_doc_id, [])
+    old, new = article_texts(old_chunks), article_texts(new_chunks)
+    flags = []
+    added = [k for k in new if k not in old]
+    removed = [k for k in old if k not in new]
+    if added:
+        flags.append(VersionFlag("article_added", _article_names(added, new)))
+    if removed:
+        flags.append(VersionFlag("article_removed", _article_names(removed, old)))
+    cited = set()
+    for r in policy_rows:
+        if r.evidence.doc_id == src_doc_id:
+            cited |= sections_at(old_chunks, r.evidence.page_pdf)
+    for k in old:
+        if k in new and k[0] in cited and old[k][1] != new[k][1]:
+            flags.append(VersionFlag("article_changed", f"{k[1]} (새 판 p.{new[k][0]}): {context_diff(old[k][1], new[k][1])}"))
+    return flags
+
+
+def read_cover(pdf_path: Path, pages: int = COVER_PAGES) -> tuple[str | None, str | None]:
+    """약관 PDF 앞쪽에서 (보종 코드, 판 이름). KB 표지는 1쪽에 '보종 25369'와 '(26.07)'이 있다. 못 읽으면 (None, None)."""
+    import pdfplumber  # 여기서만 쓴다(테스트 대부분은 PDF 없이 돈다)
+
+    with pdfplumber.open(pdf_path) as pdf:
+        for page in pdf.pages[:pages]:
+            text = page.extract_text() or ""
+            code, label = COVER_CODE_RE.search(text), COVER_LABEL_RE.search(text)
+            if code or label:
+                return (code.group(1) if code else None), (label.group(1) if label else None)
+    return None, None
+
+
+def cover_flags(new: PolicyVersion, documents: dict[str, dict], root: Path = ROOT) -> list[VersionFlag]:
+    """새 판 PDF 표지의 보종·판 이름이 판 목록과 같은지. 읽고 등록하는 단계(data/register.py)가 먼저 보지만,
+    비슷한 다른 상품 PDF(유병자·단체 실손 등)는 문장이 거의 같아 줄 확인을 다 통과하므로 여기서 한 번 더 본다."""
+    file = (documents.get(new.doc_id) or {}).get("file")
+    if not file:
+        return [VersionFlag("cover_unreadable", f"문서 목록에 {new.doc_id}의 파일 경로(file)가 없어요")]
+    path = Path(file) if Path(file).is_absolute() else root / file
+    if not path.exists():
+        return [VersionFlag("cover_unreadable", f"{path} 파일이 없어요")]
+    try:
+        code, label = read_cover(path)
+    except Exception as e:  # noqa: BLE001  PDF가 깨졌거나 글자층이 없어도 멈추지 않고 건다
+        return [VersionFlag("cover_unreadable", f"{path.name}: {type(e).__name__}: {e}")]
+    if label is None:
+        return [VersionFlag("cover_unreadable", f"{path.name} 앞 {COVER_PAGES}쪽에 '(YY.MM)' 판 표시가 없어요")]
+    bad = []
+    if label != new.version_label:
+        bad.append(f"판 이름 표지 {label} ≠ 목록 {new.version_label}")
+    if new.product_code and code != new.product_code:
+        bad.append(f"보종 표지 {code or '없음'} ≠ 목록 {new.product_code}")
+    return [VersionFlag("cover_mismatch", f"{path.name}: " + ", ".join(bad))] if bad else []
+
+
+def version_flags(new_doc_id: str, src_doc_id: str, rules: list[RuleRow], chunks_by_doc: dict[str, list[Chunk]],
+                  documents: dict[str, dict], versions: list[PolicyVersion], *, check_cover: bool = True,
+                  root: Path = ROOT) -> list[VersionFlag]:
+    """판 단위 확인 전부. check_cover=False면 표지는 보지 않는다(PDF 없이 조각만으로 시험할 때)."""
+    policy_rows = [r for r in rules if r.layer == "policy" and src_doc_id in r.doc_ids]
+    flags = structure_flags(src_doc_id, new_doc_id, chunks_by_doc, policy_rows)
+    if check_cover:
+        new = next((v for v in versions if v.doc_id == new_doc_id), None)
+        if new is None:
+            raise ValueError(f"{new_doc_id}가 판 목록(policy_versions.json)에 없어요")
+        flags += cover_flags(new, documents, root)
+    return flags
+
+
+def version_note_text(result: "DraftCheck") -> str:
+    lines = [f"{result.doc_id}: 판 단위 확인에 걸린 것 {len(result.version_flags)}건 (옮겨 온 판 {result.source_doc_id})",
+             "줄 확인은 규칙이 인용하는 조각만 보므로, 아래는 사람이 원문에서 확인해야 해요.",
+             "문제가 없으면 이 파일을 지운 뒤 accept해요. 문제가 있으면 걸린 줄처럼 rules/drafts/<doc_id>.csv를 고쳐요.", ""]
+    lines += [f"- {VERSION_REASONS[f.reason]}: {f.detail}" for f in result.version_flags]
+    return "\n".join(lines) + "\n"
+
+
+def check_result(doc_id: str, source_doc_id: str, drafts: list[Draft],
+                 version_flags: list[VersionFlag] | None = None) -> DraftCheck:
     flagged = [Flag(d.row.rule_id, d.source_id, d.reason, d.detail) for d in drafts if not d.passed]
-    return DraftCheck(doc_id, source_doc_id, not flagged, len(drafts), flagged)
+    vflags = list(version_flags or [])
+    return DraftCheck(doc_id, source_doc_id, not flagged and not vflags, len(drafts), flagged, vflags)
 
 
-def draft_rules(doc_id: str, *, write: bool = True, source_doc_id: str | None = None,
+def draft_rules(doc_id: str, *, write: bool = True, source_doc_id: str | None = None, check_cover: bool = True,
                 rules_path: Path = RULES_PATH, drafts_dir: Path = DRAFTS_DIR, chunks_path: Path = CHUNKS_PATH,
                 versions_path: Path = VERSIONS_PATH, documents_path: Path = DOCUMENTS_PATH) -> DraftCheck:
     """③단계: 새 판(doc_id) 규칙을 같은 세대 기존 판에서 옮기고 자동 확인한다.
 
     통과 → rule_table.csv에 붙임(금액까지 답함). 걸림 → rules/drafts/<doc_id>.csv에 따로 둠(금액 보류).
+    줄은 모두 통과했는데 판 단위 확인(조항 추가·변경, 표지)에 걸리면 줄은 verified 그대로 drafts에 두고
+    rules/drafts/<doc_id>_판확인.txt에 걸린 내용을 적는다. 사람이 읽고 그 파일을 지워야 accept가 된다.
     write=False면 확인만 하고 파일은 쓰지 않는다. 앞 단계 결과가 없으면 ValueError(무엇이 없는지 한국어로).
-    이미 규칙표에 그 판 줄이 있거나 drafts 파일이 있으면(사람이 고치는 중일 수 있어) 덮어쓰지 않고 ValueError."""
+    이미 규칙표에 그 판 줄이 있거나 drafts 파일이 있으면(사람이 고치는 중일 수 있어) 덮어쓰지 않고 ValueError.
+    check_cover=False면 표지는 보지 않는다(PDF 없이 조각만으로 시험할 때)."""
     rules = load_rule_table(rules_path)
     pending = drafts_path(doc_id, drafts_dir)
     if write and pending.exists():
         raise ValueError(f"{pending}가 이미 있어요(걸린 줄 확인 중). 다 고쳤으면 accept, 처음부터 다시 하려면 그 파일을 지워요")
-    src, drafts = make_drafts(doc_id, rules, load_versions(versions_path), load_chunks_by_doc(chunks_path),
-                              load_documents(documents_path), source_doc_id)
-    result = check_result(doc_id, src, drafts)
+    versions, chunks_by_doc = load_versions(versions_path), load_chunks_by_doc(chunks_path)
+    documents = load_documents(documents_path)
+    src, drafts = make_drafts(doc_id, rules, versions, chunks_by_doc, documents, source_doc_id)
+    vflags = version_flags(doc_id, src, rules, chunks_by_doc, documents, versions, check_cover=check_cover)
+    result = check_result(doc_id, src, drafts, vflags)
     if not write:
         return result
     new_cells = [row_to_csv(d.row) for d in drafts]
@@ -541,6 +728,11 @@ def draft_rules(doc_id: str, *, write: bool = True, source_doc_id: str | None = 
     else:
         write_table_cells(new_cells, pending, bom=True)
         result.written_to = str(pending)
+        note = version_note_path(doc_id, drafts_dir)
+        if result.version_flags:
+            note.write_text(version_note_text(result), encoding="utf-8")
+        elif note.exists():
+            note.unlink()
     return result
 
 
@@ -565,13 +757,16 @@ SOURCE_RE = re.compile(r"← [A-Z0-9_]+ \(([A-Z0-9]+(?:_[A-Z0-9]+)+)\)")
 
 def accept_drafts(doc_id: str, rules_path: Path = RULES_PATH, drafts_dir: Path = DRAFTS_DIR) -> list[str]:
     """rules/drafts/<doc_id>.csv의 줄이 모두 verified(checked_by까지)면 규칙표로 옮기고 drafts 파일·대조표를 지운다.
-    옮기지 못하는 이유(아직 안 된 줄, 빠진 줄, 다른 판 줄)를 돌려준다. 있으면 아무것도 바꾸지 않는다."""
+    옮기지 못하는 이유(아직 안 된 줄, 빠진 줄, 다른 판 줄, 남아 있는 판 확인 파일)를 돌려준다. 있으면 아무것도 바꾸지 않는다."""
     pending = drafts_path(doc_id, drafts_dir)
     if not pending.exists():
         raise ValueError(f"{pending}가 없어요")
     rows = load_rule_table(pending)
     rules = load_rule_table(rules_path)
     problems = [f"{r.rule_id}: 아직 verified·checked_by가 아니에요" for r in rows if r.status != "verified" or not r.checked_by]
+    note = version_note_path(doc_id, drafts_dir)
+    if note.exists():
+        problems.append(f"{note.name}: 판 단위 확인에 걸린 것이 남아 있어요. 읽고 문제없으면 그 파일을 지운 뒤 다시 accept해요")
     problems += [f"{r.rule_id}: 적용 판이 {doc_id} 하나가 아니에요" for r in rows if r.doc_ids != [doc_id]]
     # 사람이 고치다 줄을 지웠으면(예: 통원 한도 줄) 한도 없이 계산되므로, 옮겨 온 판의 줄이 모두 있는지 본다.
     src_docs = {m.group(1) if m else None for r in rows for m in [SOURCE_RE.search(r.note or "")]}
@@ -779,6 +974,7 @@ def main(argv: list[str]) -> int:
         p = sub.add_parser(name, help=help_)
         p.add_argument("doc_id")
         p.add_argument("--from", dest="source", help="옮겨 올 판(기본: 같은 계열·세대에서 판매 시작이 가장 가까운 판)")
+        p.add_argument("--no-cover", action="store_true", help="표지 보종·판 이름 대조를 건너뜀(PDF 없이 조각만 있을 때)")
     sub.add_parser("state", help="그 판의 규칙 상태").add_argument("doc_id")
     p = sub.add_parser("sheet", help="걸린 줄 원문 대조표 CSV")
     p.add_argument("doc_id")
@@ -792,10 +988,12 @@ def main(argv: list[str]) -> int:
     a = ap.parse_args(argv)
 
     if a.cmd in ("check", "run"):
-        result = draft_rules(a.doc_id, write=a.cmd == "run", source_doc_id=a.source)
+        result = draft_rules(a.doc_id, write=a.cmd == "run", source_doc_id=a.source, check_cover=not a.no_cover)
         print(result.summary())
         if a.cmd == "check":
             print("(파일은 그대로예요. 쓰려면 run)")
+        elif result.version_flags:
+            print(f"판 확인 내용: {version_note_path(a.doc_id)} (읽고 문제없으면 지운 뒤 accept)")
         return 0
 
     if a.cmd == "state":

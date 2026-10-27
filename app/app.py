@@ -300,26 +300,77 @@ def pick_chunk(c, quote: str | None):
     return found[0] if found else None
 
 
+def focus_terms(answer_text: str) -> list[str]:
+    """답변 문장 속 숫자(금액·비율·횟수)를 원문 표기로도 찾을 수 있게 바꾼다. 예: 50,000 → 5만원, 40,000 → 4만원."""
+    terms = []
+    for m in re.finditer(r"(\d[\d,]*)\s*(만\s*원|원|%|회|일)?", answer_text):
+        n, unit = int(m.group(1).replace(",", "")), (m.group(2) or "").replace(" ", "")
+        if unit == "%" or unit in ("회", "일"):
+            terms.append(f"{n}{unit}")
+        elif unit == "만원":
+            terms.append(f"{n}만원")
+        elif n >= 10000 and n % 10000 == 0:  # 원 단위 금액(괄호 안 계산식 숫자 포함)
+            terms.append(f"{n // 10000}만원")
+        elif 0 < n <= 100 and not unit:  # 계산식의 30·50 같은 비율 숫자
+            terms.append(f"{n}%")
+    return list(dict.fromkeys(terms))
+
+
+def _focus(sentence: str, terms: list[str]) -> str:
+    """표 한 줄(칸을 ' | '로 나눈 줄)이면 숫자가 든 칸과 맨 앞 항목 이름만 남긴다."""
+    if " | " not in sentence:
+        return sentence
+    cells = [c.strip() for c in sentence.split(" | ")]
+    keep = [c for c in cells if any(_norm(t) in _norm(c) for t in terms)]
+    if not keep:
+        return sentence
+    head = cells[0] if cells[0] not in keep else ""
+    head = head if len(head) <= 30 else ""  # 긴 머리 칸(의료기관 정의 등)은 뺀다
+    return " · ".join(([head] if head else []) + keep)
+
+
+def _clip(s: str, terms: list[str]) -> str:
+    """길면 첫 핵심어가 보이도록 그 앞뒤만 남긴다."""
+    if len(s) <= SNIPPET_MAX:
+        return s
+    pos = min((p for p in (_find(s, t) for t in terms) if p >= 0), default=0)
+    start = max(0, min(pos - SNIPPET_MAX // 3, len(s) - SNIPPET_MAX))
+    return ("…" if start else "") + s[start:start + SNIPPET_MAX].strip() + "…"
+
+
+def _find(s: str, term: str) -> int:
+    m = re.search(r"\s*".join(map(re.escape, _norm(term))), s)
+    return m.start() if m else -1
+
+
 def key_sentences(text: str, answer_text: str, quote: str | None) -> str:
-    """조각에서 답변과 가장 관련 있는 한두 문장만 고른다(인용 문장이 있으면 그 문장). 원문 순서 그대로."""
+    """조각에서 핵심 한두 문장만 고른다. 원문 순서 그대로.
+
+    1) 인용 문장(규칙표 근거)이 있으면 그 문장. 2) 없으면 답변 속 숫자(5만원·50%·10회 등)가 든 문장을 먼저,
+    그다음 답변과 글자가 많이 겹치는 문장. 표 줄이면 숫자가 든 칸만 남긴다."""
     sents = _sentences(text)
     if not sents:
         return ""
+    terms = focus_terms(answer_text)
     if quote:
         q = _norm(quote)[:30]
         idx = [i for i, s in enumerate(sents) if q and q in _norm(s)]
         if idx:
-            return " ".join(sents[idx[0]:idx[0] + 1])[:SNIPPET_MAX]
+            return _clip(_focus(sents[idx[0]], [quote] + terms), [quote])
     ref = _bigrams(answer_text + " " + (quote or ""))
-    scored = sorted(range(len(sents)), key=lambda i: -len(_bigrams(sents[i]) & ref) / (len(_bigrams(sents[i])) ** 0.5 or 1))
+
+    def score(i: int) -> float:
+        hits = sum(1 for t in terms if _norm(t) in _norm(sents[i]))
+        return hits * 10 + len(_bigrams(sents[i]) & ref) / (len(_bigrams(sents[i])) ** 0.5 or 1)
+
     picked, total = [], 0
-    for i in scored[:2]:
-        if total + len(sents[i]) > SNIPPET_MAX and picked:
+    for i in sorted(range(len(sents)), key=lambda i: -score(i))[:2]:
+        piece = _focus(sents[i], terms)
+        if total + len(piece) > SNIPPET_MAX and picked:
             break
-        picked.append(i)
-        total += len(sents[i])
-    snippet = " ".join(sents[i] for i in sorted(picked))
-    return snippet if len(snippet) <= SNIPPET_MAX else snippet[:SNIPPET_MAX].rstrip() + "…"
+        picked.append((i, piece))
+        total += len(piece)
+    return _clip(" ".join(p for _, p in sorted(picked)), terms)
 
 
 def show_citation(c, answer_text: str, key: str) -> None:

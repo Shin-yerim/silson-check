@@ -206,27 +206,43 @@ def fatigue_confirm(q: str, disease_text: str) -> bool:
     return ans.startswith("예")
 
 
-def same_day_items(vdate: date | None, disease: str | None) -> list[VisitItem]:
-    """같은 날 받은 다른 치료(주사 + 도수 등). 치료마다 영수증 금액을 따로 받는다. 계산은 치료마다 담보를 정해 따로 계산해 합친다."""
+# 표(data_editor) 칸은 코드 대신 한국어 이름으로 보여 주고, 고른 이름을 코드로 되돌린다.
+TREAT_NAME = {k: v.split(" (")[0] for k, v in TREATMENT_LABELS.items()}       # 'manual_therapy' → '도수치료'
+TREAT_CODE = {v: k for k, v in TREAT_NAME.items()}
+BILL_NAME = {"benefit": "급여", "nonbenefit": "비급여"}
+BILL_CODE = {v: k for k, v in BILL_NAME.items()}
+
+
+def same_day_items(vdate: date | None, disease: str | None) -> tuple[list[VisitItem], bool]:
+    """같은 날 받은 다른 치료(주사 + 도수 등). 돌려주는 것: (추가 항목, 치료별 금액을 모름).
+    계산은 치료마다 담보를 정해 따로 계산해 합친다. 3대비급여는 치료마다 공제라 총액만으로는 금액을 정할 수 없다."""
     if not st.checkbox("같은 날 다른 치료도 받았어요 (예: 주사 + 도수치료)"):
-        return []
-    st.caption("치료마다 영수증 금액을 따로 적어 주세요. 영수증 칸은 치료로 정해지면 자동으로 채워요.")
-    rows = st.data_editor(
-        [{"치료": None, "진료비(원)": None, "영수증 칸": None}], num_rows="dynamic", use_container_width=True, key="same_day_items",
-        column_config={
-            "치료": st.column_config.SelectboxColumn("치료", options=list(TREATMENT_LABELS), required=True),
-            "진료비(원)": st.column_config.NumberColumn("진료비(원)", min_value=0, step=1000),
-            "영수증 칸": st.column_config.SelectboxColumn("영수증 칸 (비우면 자동/모름)", options=list(BILLING_LABELS)),
-        },
-    )
+        return [], False
+    total_only = st.checkbox("치료별 금액은 모르고 병원비 총액만 알아요")
+    if total_only:
+        st.info("도수치료·주사 같은 치료는 실손에서 치료마다 따로 공제해서, 총액만으로는 금액을 정할 수 없어요. "
+                "병원에서 **진료비 세부산정내역서**를 받으면 치료별 금액이 적혀 있어요. 지금은 치료만 고르면 무엇을 확인해야 하는지 알려 드려요.")
+    else:
+        st.caption("치료마다 영수증 금액을 따로 적어 주세요. 영수증 칸은 비워 두면 치료로 정해지는 경우 자동으로 채워요.")
+    columns = {
+        "치료": st.column_config.SelectboxColumn("치료", options=list(TREAT_CODE), required=True),
+        "영수증 칸": st.column_config.SelectboxColumn("영수증 칸 (비우면 자동/모름)", options=list(BILL_CODE)),
+    }
+    first_row = {"치료": None, "영수증 칸": None}
+    if not total_only:
+        columns["진료비(원)"] = st.column_config.NumberColumn("진료비(원)", min_value=0, step=1000)
+        first_row = {"치료": None, "진료비(원)": None, "영수증 칸": None}
+    rows = st.data_editor([first_row], num_rows="dynamic", use_container_width=True, key=f"same_day_items_{total_only}",
+                          column_config=columns)
     items = []
     for r in rows:
-        if not r.get("치료"):
+        treat = TREAT_CODE.get(r.get("치료")) if r.get("치료") in TREAT_CODE else r.get("치료")
+        if not treat:
             continue
-        bill = r.get("영수증 칸") or billing_default(r["치료"], vdate)[0]
-        cost = r.get("진료비(원)")
-        items.append(VisitItem(treatment=r["치료"], cost_krw=int(cost) if cost else None, billing_category=bill, disease=disease))
-    return items
+        bill = BILL_CODE.get(r.get("영수증 칸")) or billing_default(treat, vdate)[0]
+        cost = None if total_only else r.get("진료비(원)")
+        items.append(VisitItem(treatment=treat, cost_krw=int(cost) if cost else None, billing_category=bill, disease=disease))
+    return items, total_only
 
 
 def visit_form(generation: int | None = None) -> tuple[str, VisitInfo, list[HistoryItem] | None, list[str]]:
@@ -253,7 +269,9 @@ def visit_form(generation: int | None = None) -> tuple[str, VisitInfo, list[Hist
                                disabled=not cost_known)
         bill = billing_input(treat, vdate)
 
-    extra_items = same_day_items(vdate, disease)
+    extra_items, total_only = same_day_items(vdate, disease)
+    if total_only:
+        cost_known = False  # 첫 치료 금액도 모름: 계산이 치료별 금액을 되묻는다(ASK_COST)
 
     filled: list[str] = []
     if purpose == "fatigue":
@@ -267,14 +285,15 @@ def visit_form(generation: int | None = None) -> tuple[str, VisitInfo, list[Hist
     history: list[HistoryItem] | None = [] if hist_mode == "없음" else None
     if hist_mode == "있음":
         rows = st.data_editor(
-            [{"날짜": None, "치료": treat or "eswt", "영수증 칸": "nonbenefit"}], num_rows="dynamic", use_container_width=True,
+            [{"날짜": None, "치료": TREAT_NAME[treat or "eswt"], "영수증 칸": "비급여"}], num_rows="dynamic", use_container_width=True,
             column_config={
                 "날짜": st.column_config.DateColumn("날짜", required=True),
-                "치료": st.column_config.SelectboxColumn("치료", options=list(TREATMENT_LABELS), required=True),
-                "영수증 칸": st.column_config.SelectboxColumn("영수증 칸", options=list(BILLING_LABELS)),
+                "치료": st.column_config.SelectboxColumn("치료", options=list(TREAT_CODE), required=True),
+                "영수증 칸": st.column_config.SelectboxColumn("영수증 칸", options=list(BILL_CODE)),
             },
         )
-        history = [HistoryItem(date=r["날짜"], treatment=r["치료"], billing_category=r.get("영수증 칸"))
+        history = [HistoryItem(date=r["날짜"], treatment=TREAT_CODE.get(r["치료"], r["치료"]),
+                               billing_category=BILL_CODE.get(r.get("영수증 칸"), r.get("영수증 칸")))
                    for r in rows if r.get("날짜") and r.get("치료")]
     visit = VisitInfo(visit_date=vdate, visit_type=vtype, treatment=treat, cause=cause, body_parts=parts or None,
                       disease=disease, disease_text=mask_pii(disease_text) if disease_text else None, severity=sev,

@@ -3,7 +3,8 @@
 - 진짜 다른 판: 24.01판을 새 판으로 치고 26.02판 규칙에서 옮긴다(규칙표에서 24.01을 뺌).
 - 복사 판: 26.02·26.07 조각을 다른 doc_id(KB_4G_2699·KB_5G_2699)로 복사해 새 판으로 친다. 복사본만 고쳐
   '숫자 한 곳만 바뀜'·'조항이 더해짐'·'쪽 하나 끼움' 같은 경우를 만든다(옛 판 근거 조각은 그대로).
-금액이 나가는 길(자동 확인 통과 → 규칙표)이라 '조용히 통과'를 가장 먼저 막는다. LLM은 가짜 함수, 파일은 임시 폴더에만 쓴다.
+금액이 나가는 길(자동 확인 통과 → 규칙표)이라 '조용히 통과'를 가장 먼저 막는다. 줄 확인이 보지 않는 곳(인용하지 않는
+조항의 추가·변경, 다른 상품 PDF)은 판 단위 확인(version_flags)으로 막고, 그것도 여기서 시험한다. LLM은 가짜 함수, 파일은 임시 폴더에만 쓴다.
 판 목록·규칙표는 팀 약관 세 판만 쓰고 옮겨 올 판도 정해 둔다(실제 규칙표에 새 판이 들어와도 테스트가 바뀌지 않게).
 
 실행(저장소 맨 위에서): python -m unittest rules.test_draft
@@ -88,6 +89,13 @@ class Gen4Test(unittest.TestCase):
         self.assertEqual({f.source_id for f in result.flagged},
                          {"G4_NBI_EXCL_FATIGUE", "G4_NBD_EXCL_FATIGUE", "G4_3NB_EXCL_FATIGUE"})
         self.assertTrue(all(f.reason == "context_changed" and "흉터" in f.detail for f in result.flagged), result.summary())
+        # 판 단위 확인(표지 포함): 24.01판 표지(24270·24.01)는 판 목록과 같고, 인용 밖 변화는 '제8차 → 제9차 한국표준질병사인분류'와
+        # '(흉터)'뿐이다. 줄 확인(피로 면책 3줄)이 못 본 KCD 판 변화를 여기서 잡는다.
+        vf = D.version_flags("KB_4G_2401", src, without("KB_4G_2401"), CHUNKS, DOCUMENTS, VERSIONS, check_cover=True)
+        self.assertEqual({f.reason for f in vf}, {"article_changed"}, vf)
+        self.assertTrue(all("제9차" in f.detail and "제8차" in f.detail for f in vf), vf)
+        self.assertEqual({f.detail.split(" (")[0] for f in vf},
+                         {"제4조(보상하지않는사항)(2)질병비급여", "제4조(보상하지않는사항)(3)3대비급여"})
         for d in ds:
             want = ORIG[d.source_id]
             self.assertEqual((d.row.value, d.row.evidence.page_pdf, d.row.evidence.page_printed),
@@ -101,6 +109,91 @@ class Gen4Test(unittest.TestCase):
         self.assertTrue(result.passed, result.summary())
         for s, d in ds.items():
             self.assertEqual(d.row.evidence.page_pdf, ORIG[s].evidence.page_pdf, s)
+
+    # ---- 판 단위 확인(version_flags): 줄 확인이 보지 않는 곳 ----
+
+    def vflags(self, mod=lambda c: c, extra=()):
+        versions, documents, chunks = fake_new("KB_4G_2602", self.NEW, mod, extra=extra)
+        return D.version_flags(self.NEW, "KB_4G_2602", RULES, chunks, documents, versions, check_cover=False)
+
+    @staticmethod
+    def rider_chunk(chunk_id):
+        return next(c for c in CHUNKS["KB_4G_2602"] if c.chunk_id == chunk_id)
+
+    def test_copy_has_no_version_flags(self):
+        self.assertEqual(self.vflags(), [])
+
+    def test_article_added_where_no_rule_cites(self):
+        """규칙이 인용하지 않는 자리에 새 조항(면책)이 더해짐. 줄은 모두 통과하지만 판 확인이 건다."""
+        base = self.rider_chunk("KB_4G_2602-p082-03")
+        extra = base.model_copy(update={"doc_id": self.NEW, "chunk_id": f"{self.NEW}-p082-09",
+                                        "article": "제4조의3(새로 더한 면책)", "page_pdf": 82, "page_pdf_end": None,
+                                        "text": "제4조의3(새로 더한 면책)\n회사는 체외충격파치료 비용을 보상하지 않습니다."})
+        result, _ = self.drafts(extra=[extra])
+        self.assertTrue(result.passed, "줄 확인만으로는 통과한다: " + result.summary())
+        vf = self.vflags(extra=[extra])
+        self.assertEqual([f.reason for f in vf], ["article_added"], vf)
+        self.assertIn("제4조의3(새로더한면책) (p.82)", vf[0].detail)
+        self.assertFalse(D.check_result(self.NEW, "KB_4G_2602", [], vf).passed)
+
+    def test_article_removed(self):
+        """옛 판에 있던 조항이 새 판에 없음(조각의 조항 표시가 사라짐)."""
+        def drop(c):
+            return c.model_copy(update={"article": None}) if c.article and "제5조" in c.article and \
+                c.section and "비급여" in c.section else c
+        vf = self.vflags(drop)
+        self.assertEqual({f.reason for f in vf}, {"article_removed"}, vf)
+        self.assertIn("제5조", vf[0].detail)
+
+    def uncited_rider_article(self):
+        """비급여 특약에서 어떤 규칙 줄도 인용하지 않는 조항의 조각 하나."""
+        cited_pages = {r.evidence.page_pdf for r in RULES if r.evidence.doc_id == "KB_4G_2602"}
+        for c in sorted(CHUNKS["KB_4G_2602"], key=lambda c: (c.page_pdf, c.chunk_id)):
+            if c.section and "비급여실손의료비특별약관" in c.section.replace(" ", "") and c.article \
+                    and not any(c.page_pdf <= p <= (c.page_pdf_end or c.page_pdf) for p in cited_pages) \
+                    and len(c.text.splitlines()) > 1:
+                return c
+        self.fail("인용되지 않는 조항 조각을 못 찾았어요")
+
+    def test_clause_changed_outside_any_cited_chunk(self):
+        """규칙이 인용하지 않는 조각에 '다만, 체외충격파치료는 보상하지 않습니다'가 더해짐. 줄 확인에는 안 걸리고 판 확인이 건다."""
+        c = self.uncited_rider_article()
+        last = c.text.splitlines()[-1]
+        result, _ = self.drafts(edit(c.chunk_id.replace("KB_4G_2602", ""), last, last + " 다만, 체외충격파치료는 보상하지 않습니다."))
+        self.assertTrue(result.passed, result.summary())
+        vf = self.vflags(edit(c.chunk_id.replace("KB_4G_2602", ""), last, last + " 다만, 체외충격파치료는 보상하지 않습니다."))
+        self.assertEqual([f.reason for f in vf], ["article_changed"], vf)
+        self.assertIn("체외충격파치료는보상하지않습니다", vf[0].detail)
+
+    def test_kcd_edition_change_is_flagged(self):
+        """'제9차 한국표준질병사인분류' → '제10차': 인용 문장 밖의 실질 변화(실제 24.01 → 26.02에서 제8차 → 제9차)."""
+        vf = self.vflags(edit("-p082-03", "제9차 한국표준질병·사인분류", "제10차 한국표준질병·사인분류"))
+        self.assertEqual([f.reason for f in vf], ["article_changed"], vf)
+        self.assertIn("제10차", vf[0].detail)
+
+    def test_date_example_change_is_not_flagged(self):
+        """표의 날짜 예시(2026.1.1 등)는 판마다 바뀌므로 조항 글 비교에서 뺀다. 금액·횟수 숫자는 남긴다."""
+        c = next((c for c in CHUNKS["KB_4G_2602"] if c.section and "비급여실손의료비특별약관" in c.section.replace(" ", "")
+                  and c.article and D.DATE_RE.search(c.text)), None)
+        if c is None:
+            self.skipTest("날짜 예시가 든 조각이 없어요")
+        m = D.DATE_RE.search(c.text)
+        vf = self.vflags(edit(c.chunk_id.replace("KB_4G_2602", ""), m.group(0), "2031.12.31."))
+        self.assertEqual(vf, [])
+
+    def test_chunk_boundary_move_is_not_a_change(self):
+        """조각 경계만 옮겨져(문장 하나가 앞 조각 끝 → 뒤 조각 처음) 글은 같으면 걸지 않는다(실제 24.01·26.02의 ④ 문장)."""
+        a = self.rider_chunk("KB_4G_2602-p083-01")
+        head_a, _, rest_a = a.text.partition("\n")
+        first_line, _, tail_a = rest_a.partition("\n")
+        self.assertTrue(first_line.startswith("④"), first_line)
+        def move(c):
+            if c.chunk_id.endswith("-p082-03"):
+                return c.model_copy(update={"text": c.text + "\n" + first_line})
+            if c.chunk_id.endswith("-p083-01"):
+                return c.model_copy(update={"text": head_a + "\n" + tail_a})
+            return c
+        self.assertEqual(self.vflags(move), [])
 
     def test_one_line_of_shared_table_changed(self):
         """3대비급여 <표1>의 도수치료 줄만 30% → 40%. 주사·MRI 줄에는 같은 문장이 남아 있어도 걸려야 한다(1차 검수 A)."""
@@ -252,8 +345,8 @@ class DraftRulesFilesTest(unittest.TestCase):
                       "documents_path": self.tmp / "documents.json"}
         D.write_table_cells([D.row_to_csv(r) for r in RULES], self.paths["rules_path"])
 
-    def setup_new(self, mod=lambda c: c, new="KB_4G_2699"):
-        versions, documents, chunks = fake_new("KB_4G_2602", new, mod)
+    def setup_new(self, mod=lambda c: c, new="KB_4G_2699", extra=()):
+        versions, documents, chunks = fake_new("KB_4G_2602", new, mod, extra=extra)
         self.paths["versions_path"].write_text(json.dumps([v.model_dump(mode="json") for v in versions], ensure_ascii=False),
                                                encoding="utf-8")
         self.paths["documents_path"].write_text(json.dumps(list(documents.values()), ensure_ascii=False), encoding="utf-8")
@@ -264,7 +357,41 @@ class DraftRulesFilesTest(unittest.TestCase):
         return new
 
     def run_draft(self, new, **kw):
+        # 복사 판의 문서 목록은 옛 판 PDF를 가리키므로(보종 25091·26.02 ≠ 99999·26.99) 표지 대조는 따로 시험한다
+        kw.setdefault("check_cover", False)
         return D.draft_rules(new, source_doc_id="KB_4G_2602", **self.paths, **kw)
+
+    def test_version_flag_holds_rows_until_note_is_deleted(self):
+        """줄은 모두 통과했는데 새 조항이 더해짐 → 규칙표에 넣지 않고 drafts + _판확인.txt. 파일을 지워야 accept."""
+        base = next(c for c in CHUNKS["KB_4G_2602"] if c.chunk_id == "KB_4G_2602-p082-03")
+        extra = base.model_copy(update={"doc_id": "KB_4G_2699", "chunk_id": "KB_4G_2699-p082-09",
+                                        "article": "제4조의3(새로 더한 면책)", "page_pdf": 82, "page_pdf_end": None,
+                                        "text": "제4조의3(새로 더한 면책)\n회사는 체외충격파치료 비용을 보상하지 않습니다."})
+        new = self.setup_new(extra=[extra])
+        result = self.run_draft(new)
+        self.assertFalse(result.passed)
+        self.assertEqual(result.flagged, [])
+        self.assertEqual([f.reason for f in result.version_flags], ["article_added"])
+        self.assertEqual(result.written_to, str(self.paths["drafts_dir"] / f"{new}.csv"))
+        self.assertNotIn(new, {d for r in load_rule_table(self.paths["rules_path"]) for d in r.doc_ids})
+        note = D.version_note_path(new, self.paths["drafts_dir"])
+        self.assertIn("제4조의3", note.read_text(encoding="utf-8"))
+        self.assertEqual(D.version_state(new, load_rule_table(self.paths["rules_path"]), self.paths["drafts_dir"]), "held")
+        problems = self.accept(new)
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("판확인", problems[0])
+        note.unlink()   # 사람이 읽고 문제없다고 판단
+        self.assertEqual(self.accept(new), [])
+        self.assertEqual(D.version_state(new, load_rule_table(self.paths["rules_path"]), self.paths["drafts_dir"]), "auto_checked")
+
+    def test_cover_mismatch_holds_version(self):
+        """표지 대조를 켜면 복사 판(목록 99999·26.99, PDF는 옛 판 25091·26.02)은 표지 불일치로 걸린다."""
+        new = self.setup_new()
+        result = self.run_draft(new, write=False, check_cover=True)
+        self.assertFalse(result.passed)
+        self.assertEqual([f.reason for f in result.version_flags], ["cover_mismatch"], result.summary())
+        self.assertIn("25091", result.version_flags[0].detail)
+        self.assertIn("26.02", result.version_flags[0].detail)
 
     def accept(self, new):
         return D.accept_drafts(new, self.paths["rules_path"], self.paths["drafts_dir"])
@@ -313,6 +440,13 @@ class DraftRulesFilesTest(unittest.TestCase):
         self.assertTrue(any("G4_NBD_OUT_CAP_VISIT" in p for p in self.accept(new)))
         D.write_table_cells(cells, pending)
         self.assertTrue(pending.read_bytes().startswith(b"\xef\xbb\xbf"))  # 다시 써도 BOM 유지
+        # 같은 변화(질병 통원 100회 → 180회)가 판 확인(조항 글 다름)에도 걸려 _판확인.txt가 있다. 읽고 지워야 옮긴다
+        note = D.version_note_path(new, self.paths["drafts_dir"])
+        self.assertEqual([f.reason for f in result.version_flags], ["article_changed"], result.summary())
+        self.assertIn("180", note.read_text(encoding="utf-8"))
+        problems = self.accept(new)
+        self.assertTrue(problems and "판확인" in problems[0], problems)
+        note.unlink()
         # 엑셀에 열려 있어 옮길 수 없으면 아무것도 바꾸지 않는다(2차 검수 8)
         before = self.paths["rules_path"].read_bytes()
         with mock.patch.object(Path, "rename", side_effect=PermissionError(13, "열려 있음", str(pending))):
@@ -326,6 +460,35 @@ class DraftRulesFilesTest(unittest.TestCase):
         rules = load_rule_table(self.paths["rules_path"])
         self.assertEqual(next(r.value for r in rules if r.rule_id == "G4_NBD_OUT_VISITS_V2699"), 180)
         self.assertEqual(D.version_state(new, rules, self.paths["drafts_dir"]), "auto_checked")
+
+
+class CoverTest(unittest.TestCase):
+    """PDF 표지의 보종·판 이름 대조(cover_flags). 팀 약관 세 판의 실제 PDF로 본다."""
+
+    def test_real_covers_match_version_list(self):
+        for v in VERSIONS:
+            self.assertEqual(D.cover_flags(v, DOCUMENTS), [], v.doc_id)
+            self.assertEqual(D.read_cover(D.ROOT / DOCUMENTS[v.doc_id]["file"]), (v.product_code, v.version_label), v.doc_id)
+
+    def test_other_product_code_or_label_is_flagged(self):
+        v = next(v for v in VERSIONS if v.doc_id == "KB_4G_2602")
+        code = D.cover_flags(v.model_copy(update={"product_code": "99999"}), DOCUMENTS)
+        self.assertEqual([f.reason for f in code], ["cover_mismatch"])
+        self.assertIn("보종 표지 25091 ≠ 목록 99999", code[0].detail)
+        label = D.cover_flags(v.model_copy(update={"version_label": "26.99"}), DOCUMENTS)
+        self.assertIn("판 이름 표지 26.02 ≠ 목록 26.99", label[0].detail)
+        # 판 목록에 보종이 없으면 판 이름만 대조한다
+        self.assertEqual(D.cover_flags(v.model_copy(update={"product_code": None}), DOCUMENTS), [])
+
+    def test_missing_or_unreadable_pdf_is_flagged(self):
+        v = next(v for v in VERSIONS if v.doc_id == "KB_4G_2602")
+        self.assertEqual([f.reason for f in D.cover_flags(v, {})], ["cover_unreadable"])
+        self.assertEqual([f.reason for f in D.cover_flags(v, {"KB_4G_2602": {"file": "data/raw/없음.pdf"}})], ["cover_unreadable"])
+        tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, tmp)
+        (tmp / "깨짐.pdf").write_bytes(b"not a pdf")
+        bad = D.cover_flags(v, {"KB_4G_2602": {"file": str(tmp / "깨짐.pdf")}})
+        self.assertEqual([f.reason for f in bad], ["cover_unreadable"], bad)
 
 
 class SheetApplyTest(unittest.TestCase):

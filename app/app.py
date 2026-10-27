@@ -257,6 +257,7 @@ def visit_form(generation: int | None = None) -> tuple[str, VisitInfo, list[Hist
 
 
 # ---------------------------------------------------------------- 근거 짧게 보여 주기
+SCOPE_RE = re.compile(r"\s*찾아본 범위: .*?\((?:진료일 [0-9-]+ 기준|진료일 필터 없이)\)\.")  # answer()가 ③에 붙이는 문서 id 목록
 SNIPPET_MAX = 220  # 근거 한 개에 처음 보여 줄 글자 수. 나머지는 '원문 전체 보기'로
 
 
@@ -353,9 +354,16 @@ def show_answer(a) -> None:
     for layer in a.layers:
         with st.container(border=True):
             st.markdown(f"**{LAYER_ICON[layer.layer]} {ANSWER_LAYER_LABELS[layer.layer].split(':')[0][2:]}**")
-            st.write(layer.text)
+            st.write(SCOPE_RE.sub("", layer.text).strip() if layer.layer == "unknown" else layer.text)
             for i, c in enumerate(layer.citations):
                 show_citation(c, layer.text, key=f"{layer.layer}_{i}")
+    scope = getattr(a, "search_scope", None)
+    if scope and scope.doc_ids_searched:  # CONTRACT 2.x: '확인 불가'의 범위는 남기되, 문서 id 대신 제목으로 접어 둔다
+        with st.expander(f"찾아본 자료 {len(scope.doc_ids_searched)}개"):
+            docs = demo_answer.documents()
+            when = f"진료일 {scope.reference_date:%Y.%m.%d.} 기준으로 그날 적용되는 자료만 찾았어요." if scope.reference_date else ""
+            st.caption(when)
+            st.markdown("\n".join(f"- {docs[d].title if d in docs else d}" for d in scope.doc_ids_searched))
     st.caption(a.disclaimer)
 
 

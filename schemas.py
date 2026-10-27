@@ -27,7 +27,7 @@ from typing import Annotated, Iterable, Literal, TypeVar, get_args
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
-SCHEMA_VERSION = "0.5"
+SCHEMA_VERSION = "0.6"
 CONTRACT_PATH = Path(__file__).with_name("CONTRACT.md")
 
 
@@ -950,6 +950,65 @@ class RunSummary(Record):
 
 
 # ---------------------------------------------------------------------------
+# 7-1. 약관 자동 수집 에이전트 (화면·연결 → 데이터 → 규칙, v0.6)
+# ---------------------------------------------------------------------------
+
+FetchSource = Literal["auto", "upload"]
+AgentStage = Literal["fetching", "registering", "checking_rules", "ready", "amount_on_hold", "failed"]
+AGENT_STAGE_LABELS = {
+    "fetching": "약관 찾는 중",
+    "registering": "약관 읽고 등록하는 중",
+    "checking_rules": "계산 규칙 확인하는 중",
+    "ready": "사용 가능 (자동 확인 통과)",
+    "amount_on_hold": "금액 보류 (규칙 자동 확인에 걸림, 근거·주의점은 답함)",
+    "failed": "실패",
+}
+
+
+class FetchedPolicy(Record):
+    """가져온 약관 PDF와 표지에서 확인한 정보. 화면·연결(agent/fetch.py)이 만들어 데이터(register_policy)에 넘긴다.
+
+    판·상품코드는 증권이 아니라 PDF 표지로 확인한 값이다(증권과 판이 다르면 가져오기가 실패로 끝난다)."""
+
+    insurer: str = "KB손해보험"
+    product_name: str = Field(description="표지의 상품명. 예: KB손보 실손의료비보장보험(무배당)(25.10)")
+    version_label: str = Field(pattern=r"^\d{2}\.\d{2}$", description="표지의 판 이름. 예: 25.10")
+    product_code: str | None = Field(None, description="표지의 보종 코드. 예: 25091")
+    sale_from: date | None = Field(None, description="판매 시작일. 공시 목록에서 알 때만(표지에는 없음)")
+    sale_to: date | None = None
+    file: str = Field(description="저장소 안 경로. data/raw/약관/ 아래")
+    pages: int = Field(ge=1)
+    source: FetchSource = Field(description="auto = 상품공시실에서 자동 수집, upload = 사용자가 올림")
+    source_url: str | None = None
+    fetched_at: datetime
+
+
+class AgentRun(Record):
+    """약관 자동 수집 에이전트의 진행 상황 한 건. run_agent()가 단계마다 갱신하고 화면이 보여 준다.
+
+    ready = 규칙 자동 확인을 모두 통과해 금액까지 답함. amount_on_hold = 판은 등록돼 근거·주의점은 답하지만,
+    자동 확인에 걸린 규칙이 있어 그 판의 규칙 줄을 rule_table.csv에 넣지 않음(계산은 NCALC_OUT_OF_CALC_RANGE)."""
+
+    version_label: str = Field(pattern=r"^\d{2}\.\d{2}$")
+    stage: AgentStage
+    doc_id: DocId | None = Field(None, description="등록된 새 판의 문서 id. 예: KB_4G_2510. 등록 전이면 None")
+    fetched: FetchedPolicy | None = None
+    failed_rules: list[RuleId] = Field(default_factory=list, description="자동 확인에 걸린 규칙(기존 판 rule_id)")
+    message: str | None = Field(None, description="사용자에게 보일 한 줄(실패 이유 등)")
+    updated_at: datetime
+
+    @model_validator(mode="after")
+    def _stage_rules(self):
+        if self.stage == "failed" and not self.message:
+            raise ValueError("failed면 message(실패 이유)가 필요해요")
+        if self.stage in ("ready", "amount_on_hold") and self.doc_id is None:
+            raise ValueError(f"{self.stage}면 doc_id가 필요해요")
+        if self.stage == "amount_on_hold" and not self.failed_rules:
+            raise ValueError("amount_on_hold면 failed_rules가 필요해요")
+        return self
+
+
+# ---------------------------------------------------------------------------
 # 8. 도우미 함수 (모든 역할이 같은 방식으로 읽고 쓰고 거르게)
 # ---------------------------------------------------------------------------
 
@@ -1291,6 +1350,13 @@ term,treatment,expand_to,generation,note
 
 def build_examples() -> dict[str, BaseModel]:
     ex: dict[str, BaseModel] = {}
+    ex["fetched_policy"] = FetchedPolicy(
+        product_name="KB손보 실손의료비보장보험(무배당)(26.02)", version_label="26.02", product_code="25091",
+        file="data/raw/약관/KB_실손의료비보장보험_4세대_20260201_25091_비교.pdf", pages=146, source="upload",
+        fetched_at=datetime(2026, 10, 27, 15, 0))
+    ex["agent_run"] = AgentRun(version_label="26.02", stage="amount_on_hold", doc_id="KB_4G_2602", fetched=ex["fetched_policy"],
+                               failed_rules=["G4_3NB_MSK_ANNUAL_AMOUNT"], message="연간 금액 한도 문장이 기존 판과 달라요",
+                               updated_at=datetime(2026, 10, 27, 15, 1))
     ex["source_doc_policy"] = SourceDoc(
         doc_id="KB_4G_2602", title="KB손보 실손의료비보장보험(무배당)(26.02) 약관", layer="policy",
         issuer="KB손해보험", file="data/raw/KB_4G_2602.pdf", pages=146, page_offset=1,
@@ -1523,6 +1589,7 @@ CODE_LISTS = [  # (이름, Literal 타입, 라벨 dict, 라벨 칸 이름)
     ("DocLayer 문서 층", DocLayer, DOC_LAYER_LABELS),
     ("AnswerLayerCode 답변 층", AnswerLayerCode, ANSWER_LAYER_LABELS),
     ("AmountStatus 금액 상태", AmountStatus, AMOUNT_STATUS_LABELS),
+    ("AgentStage 에이전트 단계", AgentStage, AGENT_STAGE_LABELS),
     ("TreatmentCode 치료", TreatmentCode, TREATMENT_LABELS),
     ("BodyPart 부위", BodyPart, BODY_PART_LABELS),
     ("DiseaseCode 질환(체외충격파 적응증·약관 면책)", DiseaseCode, DISEASE_LABELS),
@@ -1635,6 +1702,9 @@ def self_check() -> int:
         _expect_error("약관 조각에 시행일", lambda: Chunk(chunk_id="a", doc_id="KB_4G_2602", text="x", layer="policy", generation=4,
                                                      version_label="26.02", page_pdf=1, effective_from=date(2026, 7, 1))),
         _expect_error("쪽 번호 0", lambda: Evidence(doc_id="KB_4G_2602", page_pdf=0)),
+        _expect_error("에이전트 실패인데 이유 없음", lambda: AgentRun(version_label="25.10", stage="failed", updated_at=datetime(2026, 10, 27))),
+        _expect_error("금액 보류인데 걸린 규칙 없음", lambda: AgentRun(version_label="25.10", stage="amount_on_hold", doc_id="KB_4G_2510",
+                                                                updated_at=datetime(2026, 10, 27))),
         _expect_error("되묻기 문항인데 must_ask 없음", lambda: GoldItem(item_id="Q99", question_type="ask_back",
                                                                  input=UserInput(question="q", pii_masked=True),
                                                                  expected=Expected(amount_status="needs_input"), author="a")),

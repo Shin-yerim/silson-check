@@ -22,7 +22,7 @@ if str(ROOT) not in sys.path:
 from schemas import (  # noqa: E402
     AMOUNT_STATUS_LABELS, ANSWER_LAYER_LABELS, BILLING_LABELS, BODY_PART_LABELS, CAUSE_LABELS, COVERAGE_LABELS,
     DISEASE_LABELS, FACILITY_LABELS, TREATMENT_LABELS, Certificate, CoverageItem, ExperimentConfig, GoldItem,
-    HistoryItem, UserInput, VisitInfo, mask_pii, read_jsonl,
+    HistoryItem, UserInput, VisitInfo, VisitItem, mask_pii, read_jsonl,
 )
 from app import demo_answer  # noqa: E402
 from data.certificate import CertificateRead, read_certificate  # noqa: E402
@@ -206,6 +206,29 @@ def fatigue_confirm(q: str, disease_text: str) -> bool:
     return ans.startswith("예")
 
 
+def same_day_items(vdate: date | None, disease: str | None) -> list[VisitItem]:
+    """같은 날 받은 다른 치료(주사 + 도수 등). 치료마다 영수증 금액을 따로 받는다. 계산은 치료마다 담보를 정해 따로 계산해 합친다."""
+    if not st.checkbox("같은 날 다른 치료도 받았어요 (예: 주사 + 도수치료)"):
+        return []
+    st.caption("치료마다 영수증 금액을 따로 적어 주세요. 영수증 칸은 치료로 정해지면 자동으로 채워요.")
+    rows = st.data_editor(
+        [{"치료": None, "진료비(원)": None, "영수증 칸": None}], num_rows="dynamic", use_container_width=True, key="same_day_items",
+        column_config={
+            "치료": st.column_config.SelectboxColumn("치료", options=list(TREATMENT_LABELS), required=True),
+            "진료비(원)": st.column_config.NumberColumn("진료비(원)", min_value=0, step=1000),
+            "영수증 칸": st.column_config.SelectboxColumn("영수증 칸 (비우면 자동/모름)", options=list(BILLING_LABELS)),
+        },
+    )
+    items = []
+    for r in rows:
+        if not r.get("치료"):
+            continue
+        bill = r.get("영수증 칸") or billing_default(r["치료"], vdate)[0]
+        cost = r.get("진료비(원)")
+        items.append(VisitItem(treatment=r["치료"], cost_krw=int(cost) if cost else None, billing_category=bill, disease=disease))
+    return items
+
+
 def visit_form(generation: int | None = None) -> tuple[str, VisitInfo, list[HistoryItem] | None, list[str]]:
     st.subheader("2. 질문과 진료 정보")
     st.caption("이름·주민번호·전화번호는 적지 마세요.")
@@ -226,8 +249,11 @@ def visit_form(generation: int | None = None) -> tuple[str, VisitInfo, list[Hist
         sev = severity_input(generation)
         fac = st.selectbox("의료기관", opt(FACILITY_LABELS), format_func=lambda k: UNKNOWN if k is None else FACILITY_LABELS[k].split(".")[0])
         cost_known = st.checkbox("진료비를 알아요", value=True)
-        cost = st.number_input("본인이 낸 진료비(원)", min_value=0, value=0, step=1000, disabled=not cost_known)
+        cost = st.number_input("본인이 낸 진료비(원) · 같은 날 다른 치료도 받았으면 이 치료 금액만", min_value=0, value=0, step=1000,
+                               disabled=not cost_known)
         bill = billing_input(treat, vdate)
+
+    extra_items = same_day_items(vdate, disease)
 
     filled: list[str] = []
     if purpose == "fatigue":
@@ -252,7 +278,8 @@ def visit_form(generation: int | None = None) -> tuple[str, VisitInfo, list[Hist
                    for r in rows if r.get("날짜") and r.get("치료")]
     visit = VisitInfo(visit_date=vdate, visit_type=vtype, treatment=treat, cause=cause, body_parts=parts or None,
                       disease=disease, disease_text=mask_pii(disease_text) if disease_text else None, severity=sev,
-                      facility_type=fac, cost_krw=int(cost) if cost_known and cost > 0 else None, billing_category=bill)
+                      facility_type=fac, cost_krw=int(cost) if cost_known and cost > 0 else None, billing_category=bill,
+                      items=extra_items)
     return q, visit, history, filled
 
 
@@ -278,13 +305,29 @@ def _bigrams(s: str) -> set[str]:
     return {s[i:i + 2] for i in range(len(s) - 1)}
 
 
-def pick_chunk(c, quote: str | None):
-    """인용이 가리키는 조각 하나. 검색 조각 id → 조항 이름 → 인용 문장이 든 조각 → 그 쪽 첫 조각."""
+def _has_quote(ch, quote: str | None) -> bool:
+    q = _norm(quote or "")[:30]
+    return bool(q) and q in _norm(ch.text)
+
+
+def pick_chunk(c, quote: str | None, terms: list[str] = ()):
+    """인용이 가리키는 조각 하나.
+
+    1) 계산 근거 인용 문장이 든 조각 2) 검색 조각 id(그 조각에 답변 숫자가 하나도 없으면 같은 쪽에서 숫자가 가장 많이 든 조각)
+    3) 조항 이름 4) 그 쪽 첫 조각. 답변 흐름은 같은 쪽 인용을 하나로 합치면서 검색 조각을 남겨서, 공제 기준 표 대신
+    같은 쪽의 다른 조각이 근거로 붙을 수 있다(예: Q01 5세대 p.97)."""
     found = demo_answer.chunks_for(c.doc_id, c.page_pdf, c.page_pdf_end)
+    if not found:
+        return None
+    hit = next((ch for ch in found if _has_quote(ch, quote)), None)
+    if hit:
+        return hit
+    hits = lambda ch: sum(1 for x in terms if _norm(x) in _norm(ch.text))  # noqa: E731
     if c.chunk_id:
         hit = next((ch for ch in found if ch.chunk_id == c.chunk_id), None)
         if hit:
-            return hit
+            best = max(found, key=hits)
+            return hit if hits(hit) or not hits(best) else best
     if c.article:
         key = _norm(c.article)
         same = lambda a: a == key or re.match(re.escape(key) + r"(?!\d)", a) or re.match(re.escape(a) + r"(?!\d)", key)  # noqa: E731  Q1 ≠ Q10
@@ -292,50 +335,104 @@ def pick_chunk(c, quote: str | None):
             or next((ch for ch in found if ch.article and same(_norm(ch.article))), None)
         if hit:
             return hit
-    if quote:
-        q = _norm(quote)[:30]
-        hit = next((ch for ch in found if q and q in _norm(ch.text)), None)
-        if hit:
-            return hit
-    return found[0] if found else None
+    best = max(found, key=hits)
+    return best if hits(best) else found[0]
+
+
+def focus_terms(answer_text: str) -> list[str]:
+    """답변 문장 속 숫자(금액·비율·횟수)를 원문 표기로도 찾을 수 있게 바꾼다. 예: 50,000 → 5만원, 40,000 → 4만원."""
+    terms = []
+    for m in re.finditer(r"(\d[\d,]*)\s*(만\s*원|원|%|회|일)?", answer_text):
+        n, unit = int(m.group(1).replace(",", "")), (m.group(2) or "").replace(" ", "")
+        if unit == "%" or unit in ("회", "일"):
+            terms.append(f"{n}{unit}")
+        elif unit == "만원":
+            terms.append(f"{n}만원")
+        elif n >= 10000 and n % 10000 == 0:  # 원 단위 금액(괄호 안 계산식 숫자 포함)
+            terms.append(f"{n // 10000}만원")
+        elif 0 < n <= 100 and not unit:  # 계산식의 30·50 같은 비율 숫자
+            terms.append(f"{n}%")
+    return list(dict.fromkeys(terms))
+
+
+def _focus(sentence: str, terms: list[str]) -> str:
+    """표 한 줄(칸을 ' | '로 나눈 줄)이면 숫자가 든 칸과 맨 앞 항목 이름만 남긴다."""
+    if " | " not in sentence:
+        return sentence
+    cells = [c.strip() for c in sentence.split(" | ")]
+    keep = [c for c in cells if any(_norm(t) in _norm(c) for t in terms)]
+    if not keep:
+        return sentence
+    head = cells[0] if cells[0] not in keep else ""
+    head = head if len(head) <= 30 else ""  # 긴 머리 칸(의료기관 정의 등)은 뺀다
+    return " · ".join(([head] if head else []) + keep)
+
+
+def _clip(s: str, terms: list[str]) -> str:
+    """길면 첫 핵심어가 보이도록 그 앞뒤만 남긴다."""
+    if len(s) <= SNIPPET_MAX:
+        return s
+    pos = min((p for p in (_find(s, t) for t in terms) if p >= 0), default=0)
+    start = max(0, min(pos - SNIPPET_MAX // 3, len(s) - SNIPPET_MAX))
+    return ("…" if start else "") + s[start:start + SNIPPET_MAX].strip() + "…"
+
+
+def _find(s: str, term: str) -> int:
+    m = re.search(r"\s*".join(map(re.escape, _norm(term))), s)
+    return m.start() if m else -1
 
 
 def key_sentences(text: str, answer_text: str, quote: str | None) -> str:
-    """조각에서 답변과 가장 관련 있는 한두 문장만 고른다(인용 문장이 있으면 그 문장). 원문 순서 그대로."""
+    """조각에서 핵심 한두 문장만 고른다. 원문 순서 그대로.
+
+    1) 인용 문장(규칙표 근거)이 있으면 그 문장. 2) 없으면 답변 속 숫자(5만원·50%·10회 등)가 든 문장을 먼저,
+    그다음 답변과 글자가 많이 겹치는 문장. 표 줄이면 숫자가 든 칸만 남긴다."""
     sents = _sentences(text)
     if not sents:
         return ""
+    terms = focus_terms(answer_text)
     if quote:
         q = _norm(quote)[:30]
         idx = [i for i, s in enumerate(sents) if q and q in _norm(s)]
         if idx:
-            return " ".join(sents[idx[0]:idx[0] + 1])[:SNIPPET_MAX]
+            return _clip(_focus(sents[idx[0]], [quote] + terms), [quote])
     ref = _bigrams(answer_text + " " + (quote or ""))
-    scored = sorted(range(len(sents)), key=lambda i: -len(_bigrams(sents[i]) & ref) / (len(_bigrams(sents[i])) ** 0.5 or 1))
+
+    def score(i: int) -> float:
+        hits = sum(1 for t in terms if _norm(t) in _norm(sents[i]))
+        return hits * 10 + len(_bigrams(sents[i]) & ref) / (len(_bigrams(sents[i])) ** 0.5 or 1)
+
     picked, total = [], 0
-    for i in scored[:2]:
-        if total + len(sents[i]) > SNIPPET_MAX and picked:
+    for i in sorted(range(len(sents)), key=lambda i: -score(i))[:2]:
+        piece = _focus(sents[i], terms)
+        if total + len(piece) > SNIPPET_MAX and picked:
             break
-        picked.append(i)
-        total += len(sents[i])
-    snippet = " ".join(sents[i] for i in sorted(picked))
-    return snippet if len(snippet) <= SNIPPET_MAX else snippet[:SNIPPET_MAX].rstrip() + "…"
+        picked.append((i, piece))
+        total += len(piece)
+    return _clip(" ".join(p for _, p in sorted(picked)), terms)
 
 
-def show_citation(c, answer_text: str, key: str) -> None:
-    """근거 하나: 제목 한 줄 + 핵심 한두 문장. 조각 전체는 체크했을 때만."""
+def show_citation(c, answer_text: str, key: str, calc_quotes: list[str] = ()) -> None:
+    """근거 하나: 제목 한 줄 + 핵심 한두 문장. 조각 전체는 체크했을 때만.
+
+    calc_quotes: 계산 근거(CalcResult.evidence) 중 같은 문서·쪽의 인용 문장. 인용이 없는 검색 조각 인용이어도
+    계산에 쓴 기준 문장(예: '5만원과 보장대상 의료비의 50% 중 큰 금액')을 먼저 보여 주려고 넘긴다."""
     doc = demo_answer.documents().get(c.doc_id)
     title = doc.title if doc else c.doc_id
     where = f"인쇄 {c.page_printed}쪽" if c.page_printed else ("" if doc and doc.pages is None else f"PDF {c.page_pdf}쪽")
     head = " · ".join(x for x in (title, where, c.article or "") if x)
     with st.expander(f"근거: {head}"):
-        ch = pick_chunk(c, c.quote)
+        found = demo_answer.chunks_for(c.doc_id, c.page_pdf, c.page_pdf_end)
+        quote = c.quote or next((q for q in calc_quotes if any(_has_quote(ch, q) for ch in found)), None)
+        ch = pick_chunk(c, quote, focus_terms(answer_text))
         if ch is None:
-            if c.quote:
-                st.markdown(f"> {c.quote}")
+            if quote:
+                st.markdown(f"> {quote}")
             st.caption("이 문서의 원문 조각은 아직 없어요.")
             return
-        st.markdown(f"> {key_sentences(ch.text, answer_text, c.quote)}")
+        if ch.article and ch.article != c.article:  # 같은 쪽의 다른 조각(예: 공제금액 표)을 보여 줄 때 어느 칸인지
+            st.caption(ch.article)
+        st.markdown(f"> {key_sentences(ch.text, answer_text, quote if _has_quote(ch, quote) else None)}")
         if st.checkbox("원문 전체 보기", key=f"full_{key}"):
             st.text(ch.text)
 
@@ -356,7 +453,9 @@ def show_answer(a) -> None:
             st.markdown(f"**{LAYER_ICON[layer.layer]} {ANSWER_LAYER_LABELS[layer.layer].split(':')[0][2:]}**")
             st.write(SCOPE_RE.sub("", layer.text).strip() if layer.layer == "unknown" else layer.text)
             for i, c in enumerate(layer.citations):
-                show_citation(c, layer.text, key=f"{layer.layer}_{i}")
+                quotes = [e.quote for e in (a.calc.evidence if a.calc else []) if e.quote and e.doc_id == c.doc_id
+                          and e.page_pdf <= (c.page_pdf_end or c.page_pdf) and (e.page_pdf_end or e.page_pdf) >= c.page_pdf]
+                show_citation(c, layer.text, key=f"{layer.layer}_{i}", calc_quotes=quotes)
     scope = getattr(a, "search_scope", None)
     if scope and scope.doc_ids_searched:  # CONTRACT 2.x: '확인 불가'의 범위는 남기되, 문서 id 대신 제목으로 접어 둔다
         with st.expander(f"찾아본 자료 {len(scope.doc_ids_searched)}개"):
@@ -387,7 +486,9 @@ def main() -> None:
         with st.expander("이 예시의 입력 보기"):
             st.json(ui.model_dump(mode="json", exclude_none=True))
         submitted = st.button("답변 받기", type="primary")
+        where = f"gold:{gid}"
     else:
+        where = "direct"
         cert = certificate_form()
         pick = select_version(cert, demo_answer.versions()) if cert else None
         generation = next((v.generation for v in demo_answer.versions() if pick and pick.status == "ok" and v.doc_id == pick.doc_id), None)
@@ -410,9 +511,16 @@ def main() -> None:
                 # 임시 흐름으로 '아직 계산하지 않는 경우' 안내를 보여 준다(검색·LLM 없이).
                 a = demo_answer.answer_demo(ui)
         except Exception as e:  # noqa: BLE001  화면이 멈추지 않게 오류를 보여 준다
+            st.session_state.pop("answer", None)
             st.error(f"답변을 만들다 오류가 났어요: {type(e).__name__}: {e}")
             return
-        show_answer(a)
+        # '원문 전체 보기' 같은 칸을 누르면 Streamlit이 화면을 처음부터 다시 그린다. 그때 버튼은 눌리지 않은 상태라
+        # 답변이 사라지지 않도록, 받은 답변을 세션에 두고 다시 그린다(세션이 끝나면 사라짐, 저장하지 않음).
+        st.session_state["answer"] = (where, a)
+
+    saved = st.session_state.get("answer")
+    if saved and saved[0] == where:  # 다른 예시 문항으로 바꾸면 이전 답변은 보이지 않게
+        show_answer(saved[1])
 
 
 if __name__ == "__main__":  # streamlit run app/app.py

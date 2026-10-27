@@ -20,14 +20,20 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from schemas import (  # noqa: E402
-    AMOUNT_STATUS_LABELS, ANSWER_LAYER_LABELS, BILLING_LABELS, BODY_PART_LABELS, CAUSE_LABELS, COVERAGE_LABELS,
+    AGENT_STAGE_LABELS, AMOUNT_STATUS_LABELS, ANSWER_LAYER_LABELS, BILLING_LABELS, BODY_PART_LABELS, CAUSE_LABELS, COVERAGE_LABELS,
     DISEASE_LABELS, FACILITY_LABELS, TREATMENT_LABELS, Certificate, CoverageItem, ExperimentConfig, GoldItem,
     HistoryItem, UserInput, VisitInfo, VisitItem, mask_pii, read_jsonl,
 )
 from app import demo_answer  # noqa: E402
 from data.certificate import CertificateRead, read_certificate  # noqa: E402
-from data.versions import select_version  # noqa: E402
+from data.versions import GEN4_START, _same_line, select_version, version_label  # noqa: E402
 from rules.calc import MANAGED_DOSU_GROUP, CalcNotSupported, RuleTableError  # noqa: E402
+from agent.run import run_agent  # noqa: E402
+
+try:  # 새 판 규칙 상태(규칙 담당). auto_checked·held를 화면 안내 한 줄로 쓴다(10/27 팀 결정 2번).
+    from rules.draft import version_state  # type: ignore
+except Exception:  # noqa: BLE001
+    version_state = None
 
 try:  # 진짜 입구(검색·답변 담당). 아직 없으면 임시 흐름을 쓴다.
     from retrieval.pipeline import answer as real_answer  # type: ignore
@@ -152,6 +158,93 @@ def certificate_form() -> Certificate | None:
                                   outpatient_cap_basis=None if three or c == "nonsevere_mri" else basis))
     return Certificate(insurer=insurer.strip() or "KB손해보험", product_name=product or None, contract_date=contract,
                        coverages=items, source="form", masked=True)
+
+
+# ---------------------------------------------------------------- 새 판 약관 가져오기 (agent/)
+HELD_TEXT = ("새로 들여온 {label}판 약관이에요. 계산 규칙 중 기존 판과 달라 확인 중인 줄이 있어서, "
+             "금액은 확인 뒤에 알려 드려요. 지금은 약관 근거와 주의점만 답해요.")
+AUTO_TEXT = "새로 들여온 {label}판 약관이에요. 계산 규칙은 기존 판과 같은지 자동으로만 확인한 상태예요."
+
+
+def reload_data() -> None:
+    """에이전트가 새 판을 등록하면 판 목록·문서·규칙표를 다시 읽게 캐시를 비운다.
+    검색 조각(retrieval/search.py)은 chunks.jsonl이 바뀌면 스스로 다시 읽고 색인도 다시 만든다."""
+    import data.versions as dv
+    mods = [demo_answer, dv]
+    try:
+        import retrieval.pipeline as rp
+        mods.append(rp)
+    except Exception:  # noqa: BLE001
+        pass
+    for m in mods:
+        for f in list(vars(m).values()):
+            if callable(getattr(f, "cache_clear", None)):
+                f.cache_clear()
+
+
+def new_version_label(cert: Certificate | None, pick) -> str | None:
+    """증권 상품명의 판이 KB 실손인데 판 목록에 없으면 그 판 이름(가져올 대상). 아니면 None."""
+    if cert is None or pick is None or pick.status != "unsupported" or pick.reason != "OOS_VERSION" or pick.doc_id:
+        return None
+    label = version_label(cert.product_name)
+    same_line = any(_same_line(cert.product_name, v) for v in demo_answer.versions())  # 같은 실손 상품 계열만(간편가입 등 제외)
+    if not label or not same_line or label < f"{GEN4_START:%y.%m}":  # 3세대 이전 판은 계산 범위 밖이라 가져오지 않는다
+        return None
+    return label
+
+
+def agent_panel(cert: Certificate, label: str) -> None:
+    """판 목록에 없는 판이면 KB 상품공시실에서 약관을 가져와 등록·규칙 자동 확인까지 돌린다(agent/run.py)."""
+    st.warning(f"{label}판 약관은 아직 실손Check에 없어요. KB손해보험 상품공시실에서 약관을 가져와 등록할 수 있어요.")
+    st.caption("공개 공시 페이지만 써요(상품 검색·상세·약관 PDF 3번 요청). 증권 내용은 보내지 않고 상품명의 판 표시만 써요. "
+               "약관을 읽고 규칙을 확인하는 데 1~2분 걸릴 수 있어요.")
+    left, right = st.columns(2)
+    go = left.button(f"{label}판 약관 가져오기", type="primary", key=f"agent_go_{label}")
+    up = right.file_uploader("공시실이 안 되면: 약관 PDF 직접 올리기", type=["pdf"], key=f"agent_pdf_{label}",
+                             help="KB손해보험 홈페이지 > 공시실 > 상품목록에서 받은 '보험약관' PDF예요. 표지의 판이 증권과 같아야 해요.")
+    go_up = up is not None and right.button("올린 약관으로 등록", key=f"agent_up_{label}")
+    if not (go or go_up):
+        return
+    with st.status("약관을 가져오는 중이에요", expanded=True) as box:
+        def on_update(run) -> None:
+            if run.stage in ("fetching", "registering", "checking_rules"):
+                box.update(label=AGENT_STAGE_LABELS[run.stage])
+                box.write(f"• {AGENT_STAGE_LABELS[run.stage]}")
+
+        run = run_agent(cert, pdf=up if go_up else None, on_update=on_update)
+        box.update(label=AGENT_STAGE_LABELS[run.stage], state="error" if run.stage == "failed" else "complete")
+    st.session_state["agent_run"] = run
+    if run.stage in ("ready", "amount_on_hold"):
+        reload_data()
+        st.rerun()  # 판 목록에 새 판이 들어왔으니 처음부터 다시 그려 그 판으로 답한다
+    st.error(run.message or "약관을 가져오지 못했어요.")
+
+
+def version_notice(doc_id: str | None) -> str | None:
+    """새로 들여온 판이면 안내 한 줄(규칙 상태로 정함). 사람이 확인한 판이면 None."""
+    if not doc_id or version_state is None:
+        return None
+    try:
+        state = version_state(doc_id)
+    except Exception:  # noqa: BLE001  안내 한 줄 때문에 화면을 멈추지 않는다
+        return None
+    v = next((v for v in demo_answer.versions() if v.doc_id == doc_id), None)
+    label = v.version_label if v else doc_id
+    return {"held": HELD_TEXT, "auto_checked": AUTO_TEXT}.get(state, "").format(label=label) or None
+
+
+def show_agent_result(doc_id: str | None) -> None:
+    """방금 가져온 판이면 결과를 한 번 보여 준다(걸린 규칙 수 등)."""
+    run = st.session_state.get("agent_run")
+    if not run or run.doc_id != doc_id:
+        return
+    if run.stage == "ready":
+        st.success(f"{run.version_label}판 약관을 가져와 등록했어요. 계산 규칙도 기존 판과 같아 금액까지 답해요.")
+    elif run.stage == "amount_on_hold":
+        st.info(f"{run.version_label}판 약관을 가져와 등록했어요. 계산 규칙 {len(run.failed_rules)}줄이 기존 판과 달라 "
+                "규칙 담당이 확인할 때까지 금액은 보류해요.")
+        with st.expander("확인 중인 규칙 줄"):
+            st.markdown("\n".join(f"- `{r}`" for r in run.failed_rules))
 
 
 def billing_input(treat: str | None, vdate: date | None) -> str | None:
@@ -460,6 +553,9 @@ def show_citation(c, answer_text: str, key: str, calc_quotes: list[str] = ()) ->
 def show_answer(a) -> None:
     st.divider()
     st.subheader("답변")
+    note = version_notice(a.doc_id)
+    if note:  # 금액 보류 판은 계산 사유가 '계산 범위 밖'으로 나와서, 그 대신 이유를 먼저 말한다
+        (st.warning if version_state and version_state(a.doc_id) == "held" else st.info)(note)
     status = AMOUNT_STATUS_LABELS[a.shown_status].split(" (")[0]
     if a.shown_status == "computed":
         st.metric("약관상 예상 금액", f"{a.shown_amount_krw:,}원")
@@ -510,6 +606,14 @@ def main() -> None:
         where = "direct"
         cert = certificate_form()
         pick = select_version(cert, demo_answer.versions()) if cert else None
+        label = new_version_label(cert, pick)
+        if label:  # 판 목록에 없는 판: 약관을 가져오기 전에는 '지원하지 않는 판'으로 답한다
+            agent_panel(cert, label)
+        elif pick and pick.status == "ok":
+            show_agent_result(pick.doc_id)
+            note = version_notice(pick.doc_id)
+            if note:
+                st.info(note)
         generation = next((v.generation for v in demo_answer.versions() if pick and pick.status == "ok" and v.doc_id == pick.doc_id), None)
         q, visit, history, filled = visit_form(generation)
         submitted = st.button("답변 받기", type="primary")

@@ -438,7 +438,9 @@ def main() -> None:
         with st.expander("이 예시의 입력 보기"):
             st.json(ui.model_dump(mode="json", exclude_none=True))
         submitted = st.button("답변 받기", type="primary")
+        where = f"gold:{gid}"
     else:
+        where = "direct"
         cert = certificate_form()
         pick = select_version(cert, demo_answer.versions()) if cert else None
         generation = next((v.generation for v in demo_answer.versions() if pick and pick.status == "ok" and v.doc_id == pick.doc_id), None)
@@ -461,9 +463,16 @@ def main() -> None:
                 # 임시 흐름으로 '아직 계산하지 않는 경우' 안내를 보여 준다(검색·LLM 없이).
                 a = demo_answer.answer_demo(ui)
         except Exception as e:  # noqa: BLE001  화면이 멈추지 않게 오류를 보여 준다
+            st.session_state.pop("answer", None)
             st.error(f"답변을 만들다 오류가 났어요: {type(e).__name__}: {e}")
             return
-        show_answer(a)
+        # '원문 전체 보기' 같은 칸을 누르면 Streamlit이 화면을 처음부터 다시 그린다. 그때 버튼은 눌리지 않은 상태라
+        # 답변이 사라지지 않도록, 받은 답변을 세션에 두고 다시 그린다(세션이 끝나면 사라짐, 저장하지 않음).
+        st.session_state["answer"] = (where, a)
+
+    saved = st.session_state.get("answer")
+    if saved and saved[0] == where:  # 다른 예시 문항으로 바꾸면 이전 답변은 보이지 않게
+        show_answer(saved[1])
 
 
 if __name__ == "__main__":  # streamlit run app/app.py

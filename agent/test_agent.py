@@ -94,10 +94,78 @@ class RunAgentTest(unittest.TestCase):
         self.assertEqual(run.stage, "failed")
         self.assertIn("준비 중", run.message)
 
-    def test_auto_fetch_not_ready(self):
-        run = run_agent(cert("25.10"))
+    def test_auto_fetch_failure_suggests_upload(self):
+        def offline(name, label):
+            raise FetchError("KB 상품공시실에 연결하지 못했어요(URLError). 약관 PDF를 직접 올려 주세요.")
+        run = run_agent(cert("26.05"), fetch=offline)
         self.assertEqual(run.stage, "failed")
         self.assertIn("직접 올려 주세요", run.message)
+
+
+# 공시실 화면 조각(10/27 agent/explore_kb.py로 기록한 상세 화면에서 표 부분만, 목록은 같은 화면 모양으로 만듦)
+LIST_HTML = """<table><tbody>
+<tr><td>판매중지</td><td>기타보험</td><td>25091</td><td><a href="#" onclick="goDetail('25091','1');">KB손보 실손의료비보장보험(무배당)(26.02)</a></td></tr>
+<tr><td>판매중지</td><td>기타보험</td><td>25184</td><td><a href="#" onclick="goDetail('25184','1');">KB손보 실손의료비보장보험(무배당)(26.05)</a></td></tr>
+<tr><td>판매중</td><td>기타보험</td><td>25477</td><td><a href="#" onclick="goDetail('25477','1');">KB손보 실손의료비보장보험(무배당)(26.09)</a></td></tr>
+<tr><td>판매중</td><td>기타보험</td><td>25500</td><td>KB손보 간편가입 실손의료비보장보험(무배당)(26.09)</td></tr>
+</tbody></table>"""
+DETAIL_HTML = """<thead><tr><th scope="col">판매시작일</th><th scope="col">판매종료일</th><th scope="col">보험약관</th>
+<th scope="col">사업방법서</th><th scope="col">상품요약서</th></tr></thead><tbody><tr>
+<td class="vfont_s02">20260201</td> <td class="vfont_s02">20260430</td>
+<td> <a href="/CG802030003.ec?fileNm=25091_1_1.pdf"><img src="/images/common/button/btn_check_pdf.gif" alt="보험약관 PDF 보기"></a> </td>
+<td> <a href="/CG802030003.ec?fileNm=25091_1_2.pdf"><img alt="사업방법서 PDF 보기"></a> </td></tr></tbody>"""
+
+
+class FakeKB:
+    """공시실 대신 위 화면 조각과 팀 26.02 PDF를 돌려준다(네트워크 없음). 받은 요청을 기록한다."""
+
+    def __init__(self):
+        self.calls = []
+
+    def html(self, path, form=None):
+        self.calls.append((path, dict(form or {})))
+        return LIST_HTML if path == "/CG802030001.ec" else DETAIL_HTML
+
+    def pdf(self, path):
+        self.calls.append((path, None))
+        return PDF_2602.read_bytes()
+
+
+class KbSiteTest(unittest.TestCase):
+    def test_parse_list_only_this_product(self):
+        from agent.fetch import parse_list
+        rows = parse_list(LIST_HTML)
+        self.assertEqual([(r["version_label"], r["product_code"], r["on_sale"]) for r in rows],
+                         [("26.02", "25091", False), ("26.05", "25184", False), ("26.09", "25477", True)])
+
+    def test_parse_detail(self):
+        from datetime import date
+        from agent.fetch import parse_detail
+        d = parse_detail(DETAIL_HTML)
+        self.assertEqual((d["sale_from"], d["sale_to"], d["policy_path"]),
+                         (date(2026, 2, 1), date(2026, 4, 30), "/CG802030003.ec?fileNm=25091_1_1.pdf"))
+
+    def test_fetch_policy_pdf(self):
+        from datetime import date
+        from agent.fetch import fetch_policy_pdf
+        kb = FakeKB()
+        f = fetch_policy_pdf("KB손보 실손의료비보장보험(무배당)(26.02)", "26.02", client=kb)
+        self.assertEqual((f.source, f.product_code, f.sale_from, f.sale_to), ("kb_site", "25091", date(2026, 2, 1), date(2026, 4, 30)))
+        self.assertEqual(f.file, "data/raw/약관/KB_실손의료비보장보험_4세대_20260201_25091_비교.pdf")  # 같은 파일이라 다시 쓰지 않음
+        detail = next(form for path, form in kb.calls if path == "/CG802030002.ec")
+        self.assertEqual((detail["bojongNo"], detail["bojongSeq"]), ("25091", "1"))
+        self.assertTrue(f.source_url.endswith("fileNm=25091_1_1.pdf"))
+
+    def test_fetch_cover_mismatch_stops(self):
+        """공시 목록은 26.05인데 받은 PDF 표지가 26.02면 멈춘다."""
+        from agent.fetch import fetch_policy_pdf
+        with self.assertRaisesRegex(FetchError, "표지는 26.02판"):
+            fetch_policy_pdf("KB손보 실손의료비보장보험(무배당)(26.05)", "26.05", client=FakeKB())
+
+    def test_unknown_version(self):
+        from agent.fetch import fetch_policy_pdf
+        with self.assertRaisesRegex(FetchError, "25.10판 실손의료비보장보험이 없어요"):
+            fetch_policy_pdf("KB손보 실손의료비보장보험(무배당)(25.10)", "25.10", client=FakeKB())
 
 
 if __name__ == "__main__":

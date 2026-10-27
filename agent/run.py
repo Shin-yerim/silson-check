@@ -47,8 +47,9 @@ def _default_check(doc_id):
 
 
 def run_agent(certificate: Certificate, pdf=None, *, register: Callable | None = None, check_rules: Callable | None = None,
-              on_update: Callable[[AgentRun], None] | None = None) -> AgentRun:
+              fetch: Callable | None = None, on_update: Callable[[AgentRun], None] | None = None) -> AgentRun:
     """증권의 판 약관을 가져와 등록하고 규칙을 자동 확인한다. 단계마다 on_update(AgentRun)를 부른다(화면 진행 표시)."""
+    fetch = fetch or fetch_policy_pdf  # 시험에서는 네트워크 없이 가짜로 바꿔 끼운다
     register = register or _default_register
     check_rules = check_rules or _default_check
     label = label_of(certificate.product_name) if certificate and certificate.product_name else None
@@ -67,7 +68,7 @@ def run_agent(certificate: Certificate, pdf=None, *, register: Callable | None =
     stage = "fetching"
     try:
         update(stage)
-        fetched = accept_uploaded_pdf(pdf, certificate) if pdf is not None else fetch_policy_pdf(certificate.product_name, label)
+        fetched = accept_uploaded_pdf(pdf, certificate) if pdf is not None else fetch(certificate.product_name, label)
         stage = "registering"
         update(stage, fetched=fetched)
         doc_id = register(fetched)

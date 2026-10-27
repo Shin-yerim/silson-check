@@ -18,9 +18,10 @@
 자동 승인 규칙(10/27 팀 약속): 같은 세대 기존 판 규칙을 복사한 뒤 줄마다
   ✓ 인용 문장이 새 판에 글자 그대로 있나 (띄어쓰기·표 칸 구분 |는 무시, 가운뎃점은 쉼표와 같은 글자로 봄)
   ✓ 숫자가 기존 판과 같나
-확인 방법: 인용 문장에서 숫자만 비운 틀로, 옛 판 근거 쪽 ±3쪽과 새 판의 같은 자리 ±3쪽에서 나오는 곳을 모두 찾아
-**차례대로** 견준다. 같은 문장이 담보마다 되풀이되는 표(예: 3대비급여 <표1>의 도수·주사·MRI 줄)가 있어서,
-한 곳만 숫자가 바뀌어도 걸리게 하려는 것이다. 문장·숫자·나온 횟수가 같고 쪽 간격도 같아야 통과한다.
+확인 방법(locate): 인용 문장에서 숫자만 비운 틀이 옛 판 근거 문서와 새 판 **전체**에 나오는 곳을 차례대로 견준다.
+같은 문장이 담보·특약마다 되풀이되는 표(예: 3대비급여 <표1>의 도수·주사·MRI 줄)가 있어서, 한 곳만 숫자가 바뀌거나
+다른 특약의 같은 문장에 붙는 것을 막으려는 것이다. 글·숫자·나온 횟수·약관 이름이 같고, 근거 쪽 근처의 쪽 간격이 같고,
+**그 줄의 조각 전체 글이 옛 판과 같아야** 통과한다(인용 밖에서 '다만, … 보상하지 않습니다'가 더해진 것도 걸리게, 10/27 결정).
 줄의 값은 '3만원'·'30%'·'50회'처럼 그 인용 문장 안에 있어야 한다. 인용이 빈 줄(공제 비율·연간 횟수)은
 같은 쪽·같은 조항의 인용 있는 줄이 모두 통과하고 그 인용 안에 값이 있어야 통과한다.
 - 모두 통과 → 규칙표(rules/rule_table.csv)에 status=verified, checked_by=자동확인으로 넣는다. 금액까지 답한다.
@@ -32,6 +33,7 @@
 
 import argparse
 import csv
+import difflib
 import io
 import json
 import re
@@ -64,6 +66,8 @@ MARK_NUMBER = "[숫자 다름]"
 MARK_NOT_FOUND = "[못 찾음]"
 MARK_COUNT = "[나온 횟수 다름]"
 MARK_PAGE = "[쪽 불분명]"
+MARK_CONTEXT = "[조각 글 다름]"
+MARK_HUMAN = "[대조 다름]"
 MARK_VALUE = "[값 확인 안 됨]"
 MARK_SIBLING = "[같은 표 걸림]"
 MARK_STANDARD = "[기준 줄 확인]"
@@ -78,6 +82,7 @@ REASONS = {
     "quote_not_found": ("인용 문장을 새 판(또는 옛 판 근거 쪽)에서 못 찾았어요", MARK_NOT_FOUND),
     "occurrences_changed": ("같은 틀의 문장이 근처에 나오는 횟수가 옛 판과 달라요", MARK_COUNT),
     "page_unclear": ("같은 문장들 사이의 쪽 간격이 옛 판과 달라 근거 쪽을 하나로 못 정해요", MARK_PAGE),
+    "context_changed": ("인용은 같은데 그 조각의 다른 글이 옛 판과 달라요(조항이 바뀌었을 수 있음)", MARK_CONTEXT),
     "value_unconfirmed": ("줄의 값이 인용 문장 안에 없어요", MARK_VALUE),
     "sibling_flagged": ("인용이 빈 줄인데 같은 쪽·같은 조항의 인용 있는 줄이 걸렸어요", MARK_SIBLING),
     "standard_quote_missing": ("기준 줄의 인용 문장을 그 기준 문서에서 못 찾았어요", MARK_STANDARD),
@@ -167,8 +172,9 @@ def read_table_cells(path: Path = RULES_PATH) -> list[dict[str, str]]:
         raise ValueError(f"{path}가 UTF-8이 아니에요. 엑셀에서는 'CSV UTF-8(쉼표로 분리)'로 저장하세요") from e
 
 
-def write_table_cells(cells: list[dict[str, str]], path: Path = RULES_PATH) -> None:
-    """규칙표 모양 CSV를 쓴다. 지금 파일과 같이 BOM 없는 UTF-8, 줄 끝 LF.
+def write_table_cells(cells: list[dict[str, str]], path: Path = RULES_PATH, bom: bool | None = None) -> None:
+    """규칙표 모양 CSV를 쓴다. 줄 끝 LF. BOM은 지금 파일을 따른다(rule_table.csv는 없음, rules/drafts/는 있음).
+    새 파일이면 bom으로 정한다(기본 없음). drafts 파일은 사람이 엑셀로 고쳐서 BOM이 없으면 한글이 깨진다.
     쓴 뒤 load_rule_table()로 약속(칸·코드·겹침)을 다시 확인하고, 어긋나면 쓰기 전 내용으로 되돌린다."""
     path = Path(path)
     buf = io.StringIO()
@@ -176,8 +182,10 @@ def write_table_cells(cells: list[dict[str, str]], path: Path = RULES_PATH) -> N
     w.writeheader()
     w.writerows(cells)
     old = path.read_bytes() if path.exists() else None
+    if bom is None:
+        bom = old is not None and old.startswith(b"\xef\xbb\xbf")
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(buf.getvalue(), encoding="utf-8", newline="")
+    path.write_text(buf.getvalue(), encoding="utf-8-sig" if bom else "utf-8", newline="")
     try:
         load_rule_table(path)
     except ValueError:
@@ -211,9 +219,11 @@ def quote_regex(quote: str) -> re.Pattern:
 @dataclass
 class Occ:
     """인용 틀이 나온 곳 하나."""
-    start: int      # 조각 첫 쪽(PDF)
-    end: int        # 조각 끝 쪽(PDF)
-    text: str       # 나온 글(찾기용 모양). 인용과 같으면 글자 그대로, 다르면 숫자만 다름
+    start: int              # 조각 첫 쪽(PDF)
+    end: int                # 조각 끝 쪽(PDF)
+    text: str               # 나온 글(찾기용 모양). 인용과 같으면 글자 그대로, 다르면 숫자만 다름
+    section: str | None     # 조각의 약관 이름(특별약관1·2 등). 같은 문장이 다른 특약에 있을 때 가른다
+    chunk: str              # 조각 전체 글(찾기용 모양). 인용 밖에서 조항이 바뀌었는지 본다
 
 
 def occurrences(rx: re.Pattern, chunks: list[Chunk], center: int | None = None) -> list[Occ]:
@@ -223,8 +233,25 @@ def occurrences(rx: re.Pattern, chunks: list[Chunk], center: int | None = None) 
         end = c.page_pdf_end or c.page_pdf
         if center is not None and (end < center - PAGE_WINDOW or c.page_pdf > center + PAGE_WINDOW):
             continue
-        out += [Occ(c.page_pdf, end, m.group(0)) for m in rx.finditer(norm(c.text))]
+        text = norm(c.text)
+        out += [Occ(c.page_pdf, end, m.group(0), c.section, text) for m in rx.finditer(text)]
     return out
+
+
+def text_diff(old: str, new: str, limit: int = 3) -> str:
+    """두 글의 다른 곳을 짧게. 예: "'(흉터)' 빠짐; '1년' → '2년'"."""
+    def cut(s):
+        return s if len(s) <= 30 else s[:30] + "…"
+    ops = [op for op in difflib.SequenceMatcher(None, old, new, autojunk=False).get_opcodes() if op[0] != "equal"]
+    parts = []
+    for tag, i1, i2, j1, j2 in ops[:limit]:
+        if tag == "delete":
+            parts.append(f"'{cut(old[i1:i2])}' 빠짐")
+        elif tag == "insert":
+            parts.append(f"'{cut(new[j1:j2])}' 더해짐")
+        else:
+            parts.append(f"'{cut(old[i1:i2])}' → '{cut(new[j1:j2])}'")
+    return "; ".join(parts) + (f" 외 {len(ops) - limit}곳" if len(ops) > limit else "")
 
 
 def value_texts(value, unit: str) -> list[str] | None:
@@ -261,31 +288,47 @@ class Located:
 
 
 def locate(r: RuleRow, old_chunks: list[Chunk], new_chunks: list[Chunk], shift: int) -> Located:
-    """인용 있는 약관 줄 하나를 새 판에서 찾고 자동 확인한다. old_chunks는 옛 줄 근거 문서(evidence.doc_id)의 조각."""
+    """인용 있는 약관 줄 하나를 새 판에서 찾고 자동 확인한다. old_chunks는 옛 줄 근거 문서(evidence.doc_id)의 조각.
+
+    1. 문서 전체에서 틀(숫자만 비운 인용)이 나온 곳을 옛·새 차례대로 견준다: 글(숫자 포함)·나온 횟수·약관 이름이 같아야 한다.
+       같은 문장이 담보·특약마다 되풀이돼서, 한 곳만 바뀌거나 다른 특약 문장에 붙는 것을 막는다.
+    2. 짝지은 곳 중 옛 근거 쪽 ±3쪽에 있는 곳의 쪽 차이(조각 첫 쪽·끝 쪽 모두)가 하나로 같아야 새 쪽을 정한다.
+    3. 이 줄의 조각(옛 근거 쪽이 든 조각, 없으면 가장 가까운 조각) 전체 글이 옛 판과 같아야 한다.
+       인용 밖에서 조항이 바뀐 것(예: '다만, … 보상하지 않습니다' 더해짐)을 막는다(10/27 결정: 조각이 다르면 건다).
+    4. 줄의 값이 인용 안에 있어야 한다."""
     q = norm(r.evidence.quote)
     rx = quote_regex(r.evidence.quote)
-    old = occurrences(rx, old_chunks, r.evidence.page_pdf)
+    old, new = occurrences(rx, old_chunks), occurrences(rx, new_chunks)
     expected = max(1, r.evidence.page_pdf + shift)
-    new = occurrences(rx, new_chunks, expected)
     if not any(o.text == q for o in old):
-        return Located(False, expected, "quote_not_found",
-                       f"옛 판 근거 {r.evidence.doc_id} p.{r.evidence.page_pdf}±{PAGE_WINDOW}에서도 인용을 못 찾았어요")
+        return Located(False, expected, "quote_not_found", f"옛 판 근거 {r.evidence.doc_id}에서도 인용을 못 찾았어요")
     if not new:
-        far = sorted({o.start for o in occurrences(rx, new_chunks)})
-        return Located(False, expected, "quote_not_found",
-                       f"쪽은 p.{r.evidence.page_pdf}{shift:+d}로 짐작" + (f", 먼 쪽 p.{far}에 같은 틀의 문장" if far else ""))
-    if [o.text for o in old] != [n.text for n in new]:
-        if len(old) == len(new):
+        return Located(False, expected, "quote_not_found", f"쪽은 p.{r.evidence.page_pdf}{shift:+d}로 짐작")
+    if [(o.text, o.section) for o in old] != [(n.text, n.section) for n in new]:
+        if len(old) == len(new) and [o.section for o in old] == [n.section for n in new]:
             diffs = [f"p.{n.start} '{o.text}' → '{n.text}'" for o, n in zip(old, new) if o.text != n.text]
             return Located(False, expected, "number_changed", "; ".join(diffs))
-        return Located(False, expected, "occurrences_changed", f"옛 판 {len(old)}곳 → 새 판 {len(new)}곳")
-    deltas = sorted({n.start - o.start for o, n in zip(old, new)})
-    if len(deltas) > 1:
+        return Located(False, expected, "occurrences_changed",
+                       f"옛 판 {len(old)}곳(p.{sorted({o.start for o in old})}) → 새 판 {len(new)}곳(p.{sorted({n.start for n in new})})")
+    p = r.evidence.page_pdf
+    near = [(o, n) for o, n in zip(old, new) if _distance(o, p) <= PAGE_WINDOW]
+    deltas = sorted({d for o, n in near for d in (n.start - o.start, n.end - o.end)})
+    if len(deltas) != 1:
         return Located(False, expected, "page_unclear", f"쪽 차이가 곳마다 {deltas}")
-    page = max(1, r.evidence.page_pdf + deltas[0])
+    page = max(1, p + deltas[0])
+    best = min(_distance(o, p) for o, _ in near)
+    own = [(o, n) for o, n in near if _distance(o, p) == best]
+    changed = [(o, n) for o, n in own if o.chunk != n.chunk]
+    if changed:
+        o, n = changed[0]
+        return Located(False, page, "context_changed", f"p.{n.start} 조각: {text_diff(o.chunk, n.chunk)}")
     if value_in(r, [r.evidence.quote]) is False:
         return Located(False, page, "value_unconfirmed", f"값 {r.value}이 인용 문장에 없어요")
     return Located(True, page)
+
+
+def _distance(o: Occ, page: int) -> int:
+    return 0 if o.start <= page <= o.end else min(abs(o.start - page), abs(o.end - page))
 
 
 def page_shift(rows: list[RuleRow], chunks_by_doc: dict[str, list[Chunk]], new_chunks: list[Chunk]) -> int:
@@ -350,11 +393,14 @@ def _compact(s: str | None) -> str:
 def source_version(new: PolicyVersion, versions: list[PolicyVersion], rules: list[RuleRow]) -> PolicyVersion:
     """같은 보험사·상품 계열·세대에서 규칙표에 약관 줄이 있는 판 중 판매 시작이 새 판과 가장 가까운 판(같으면 뒤 판).
     새 판과 문장이 가장 비슷할 판이다. 사용자가 들고 오는 판은 대개 지금 판보다 예전 판이라 '가장 최근'이 아니다."""
-    with_rules = {d for r in rules if r.layer == "policy" for d in r.doc_ids}
+    # 자동 확인만 된 판은 원본으로 쓰지 않는다(사람 확인 없이 자동 확인이 대를 이어 가지 않게).
+    policy = [r for r in rules if r.layer == "policy"]
+    auto = {d for r in policy if r.checked_by == AUTO_CHECKER for d in r.doc_ids}
+    with_rules = {d for r in policy for d in r.doc_ids} - auto
     same = [v for v in versions if v.doc_id != new.doc_id and v.doc_id in with_rules and v.generation == new.generation
             and _compact(v.insurer) == _compact(new.insurer) and _compact(v.line) == _compact(new.line)]
     if not same:
-        raise ValueError(f"{new.doc_id}와 같은 상품 계열·{new.generation}세대에 규칙표가 있는 판이 없어 옮길 규칙이 없어요")
+        raise ValueError(f"{new.doc_id}와 같은 상품 계열·{new.generation}세대에 사람이 확인한 규칙표가 있는 판이 없어 옮길 규칙이 없어요")
     if new.sale_from is None:
         return max(same, key=lambda v: (v.sale_from or date.min, v.doc_id))
     return min(same, key=lambda v: (abs(((v.sale_from or date.min) - new.sale_from).days), -(v.sale_from or date.min).toordinal()))
@@ -481,7 +527,7 @@ def draft_rules(doc_id: str, *, write: bool = True, source_doc_id: str | None = 
     이미 규칙표에 그 판 줄이 있거나 drafts 파일이 있으면(사람이 고치는 중일 수 있어) 덮어쓰지 않고 ValueError."""
     rules = load_rule_table(rules_path)
     pending = drafts_path(doc_id, drafts_dir)
-    if pending.exists():
+    if write and pending.exists():
         raise ValueError(f"{pending}가 이미 있어요(걸린 줄 확인 중). 다 고쳤으면 accept, 처음부터 다시 하려면 그 파일을 지워요")
     src, drafts = make_drafts(doc_id, rules, load_versions(versions_path), load_chunks_by_doc(chunks_path),
                               load_documents(documents_path), source_doc_id)
@@ -493,7 +539,7 @@ def draft_rules(doc_id: str, *, write: bool = True, source_doc_id: str | None = 
         write_table_cells(read_table_cells(rules_path) + new_cells, rules_path)
         result.written_to = str(rules_path)
     else:
-        write_table_cells(new_cells, pending)
+        write_table_cells(new_cells, pending, bom=True)
         result.written_to = str(pending)
     return result
 
@@ -503,9 +549,12 @@ def version_state(doc_id: str, rules: list[RuleRow] | None = None, drafts_dir: P
     - auto_checked: 규칙표에 있고 자동 확인으로 들어간 줄이 있음 → '새로 들여온 약관이라 자동 확인만 된 상태'
     - checked: 규칙표에 있고 모두 사람이 확인함
     - held: 규칙표에 없고 rules/drafts/에 걸린 줄을 확인 중 → 금액 보류
-    - None: 규칙 줄이 없음(새 판이 아니거나 아직 ③단계 전)"""
+    - None: 규칙 줄이 없음(새 판이 아니거나 아직 ③단계 전)
+    규칙표에 그 판 draft 줄이 섞여 있으면(손으로 넣은 경우) 계산이 CalcNotSupported로 멈추므로 held로 본다."""
     rules = load_rule_table(RULES_PATH) if rules is None else rules
     mine = [r for r in rules if doc_id in r.doc_ids and r.layer == "policy"]
+    if mine and any(r.status == "draft" for r in rules if doc_id in r.doc_ids):
+        return "held"
     if mine:
         return "auto_checked" if any(r.checked_by == AUTO_CHECKER for r in mine) else "checked"
     return "held" if drafts_path(doc_id, drafts_dir).exists() else None
@@ -535,9 +584,26 @@ def accept_drafts(doc_id: str, rules_path: Path = RULES_PATH, drafts_dir: Path =
                      for r in rules if src in r.doc_ids and new_rule_id(r.rule_id, doc_id) not in have]
     if problems:
         return problems
-    write_table_cells(read_table_cells(rules_path) + read_table_cells(pending), rules_path)
-    pending.unlink()
-    sheet_path(doc_id, drafts_dir).unlink(missing_ok=True)
+    # 엑셀에 열려 있으면 지우기가 실패해 '규칙표엔 들어갔는데 drafts도 남은' 상태가 된다. 먼저 이름을 바꿔 잠금을 확인한다.
+    moved = []
+    try:
+        for f in (pending, sheet_path(doc_id, drafts_dir)):
+            if f.exists():
+                tmp = f.with_name(f.name + ".accepting")
+                f.rename(tmp)
+                moved.append((f, tmp))
+    except OSError as e:
+        for f, tmp in moved:
+            tmp.rename(f)
+        return [f"{e.filename}를 옮길 수 없어요(엑셀 등에서 열려 있으면 닫아 주세요): {e.strerror}"]
+    try:
+        write_table_cells(read_table_cells(rules_path) + read_table_cells(moved[0][1]), rules_path)
+    except Exception:
+        for f, tmp in moved:
+            tmp.rename(f)
+        raise
+    for _, tmp in moved:
+        tmp.unlink()
     return []
 
 
@@ -596,6 +662,11 @@ def apply_sheet(cells: list[dict[str, str]], sheet: list[dict[str, str]]) -> tup
             left.append(f"{rid}: 대상 파일에 없어요")
         elif ids.count(rid) > 1:
             left.append(f"{rid}: 대조표에 두 번 나와요")
+        elif c["checked_by"] == AUTO_CHECKER and result in ("다름", "모르겠음"):
+            # 자동 확인으로 통과한 줄을 사람이 '다름'으로 보면 다시 걸린 줄로 돌린다(accept 전에 고치게).
+            c["status"], c["checked_by"] = "draft", ""
+            c["note"] = f"{MARK_HUMAN} {who or '대조자'}: {s.get('대조 메모(다르면 원문 문장)', '').strip()} / {c['note']}"
+            left.append(f"{rid}: 자동 확인 줄인데 결과 '{result}' → draft로 돌림")
         elif c["status"] != "draft":
             left.append(f"{rid}: 이미 {c['status']}예요")
         elif result != "맞음" or not who:
@@ -757,8 +828,9 @@ def main(argv: list[str]) -> int:
             print(f"{pending}가 없어요. 걸린 줄이 있는 판의 대조표만 반영해요")
             return 1
         cells = read_table_cells(pending)
+        before = [dict(c) for c in cells]
         done, left = apply_sheet(cells, sheet)
-        if done:
+        if cells != before:
             write_table_cells(cells, pending)
         print(f"{pending}: verified로 바꾼 줄 {len(done)}개, 그대로 둔 줄 {len(left)}개")
         for s in left:
@@ -773,6 +845,9 @@ def main(argv: list[str]) -> int:
 
     if a.cmd == "sheet":
         out = Path(a.out) if a.out else sheet_path(a.doc_id)
+        if out.resolve() in (pending.resolve(), RULES_PATH.resolve()):
+            print(f"{out}는 규칙 줄 파일이에요. 대조표는 다른 이름으로 저장해요")
+            return 1
         sheet = sheet_rows(rows, a.doc_id, load_documents(), only_flagged=not a.all)
         write_sheet(sheet, out)
         print(f"{out}에 {len(sheet)}줄. 노란 칸(①~③·결과·대조자·대조 메모)을 채워 돌려받은 뒤 apply로 반영해요")

@@ -9,6 +9,8 @@
 - `제N조(…)`가 나오면 새 조각을 시작하고, 긴 조항은 항(①②…) 경계에서 나눈다.
 - 깨진 항 번호(U+F000)는 조항 안에서, 그리고 '(1) 상해비급여' 같은 보장종목 소제목마다 처음부터 ①②③으로 다시 붙인다.
 - 공제금액·보장한도 같은 표는 따로 떼어 chunk_type=table로 둔다.
+- 청구서류 안내의 '■ 상해사고' 같은 사고 종류 제목은 혼자 조각이 되지 않고, 뒤따르는 구비서류 표 첫 조각 앞에 붙는다.
+  그 제목 아래 표 조각(다음 쪽으로 이어진 것 포함)의 article은 사고 종류(상해사고)다.
 - 약관 조각은 generation·version_label을 채우고 시행일은 비운다(판으로 거름).
 """
 
@@ -60,6 +62,7 @@ SECTION_HEADS = [
     (re.compile(r"특별약관2\(비중증 비급여 실손의료비\)\s*【갱신계약】"), "특별약관2(비중증 비급여 실손의료비)"),
     (re.compile(r"^비급여 실손의료비\s*【갱신계약】"), "비급여 실손의료비 특별약관"),
 ]
+CLAIM_HEAD = re.compile(r"^■\s*([가-힣]{2,10})$")                   # 청구서류 안내의 사고 종류 제목: ■ 상해사고
 DROP_LINES = re.compile(r"^(\(【갱신계약】은 자동갱신으로 운영합니다\)|보통약관|특별약관|제\d장 .*특별약관)$")
 
 
@@ -199,6 +202,8 @@ class Builder:
     para_count: int = 0
     cur_para: str | None = None
     section_title: str | None = None  # 약관·특약 제목줄. 그 섹션 첫 조각 앞에 붙인다
+    claim_kind: str | None = None     # 청구서류 안내의 사고 종류(상해사고). 그 아래 표 조각의 article
+    claim_title: str | None = None    # '■ 상해사고' 줄. 그 아래 첫 표 조각 앞에 붙인다
     def label(self) -> str | None:
         if not self.article:
             return None
@@ -287,6 +292,11 @@ class Builder:
                 self.section, self.article, self.subhead = name, None, None
                 self.section_title = text
                 return
+        m = CLAIM_HEAD.match(text)
+        if m and not self.article:
+            self.flush()
+            self.claim_kind, self.claim_title = m.group(1), text
+            return
         m = BOX_LABEL.match(text)
         if m:  # '용 어 풀 이 | 부활' → '용어풀이 | 부활'
             rest = text[m.end():].lstrip(" |")
@@ -346,10 +356,12 @@ class Builder:
                 lines[-1] = join_lines([lines[-1], cells[0]])
             else:
                 lines.append(" | ".join(cells))
-        art = self.label()
+        art = self.label() or self.claim_kind
         if title:
             art = f"{art} {title}" if art else title
         head = [x for x in (self.label(), title) if x]
+        if self.claim_title:
+            head, self.claim_title = [self.claim_title] + head, None
         # 긴 표(용어 정의 등)는 줄 단위로 나누고, 나눈 조각마다 머리줄(구 분 | 공제금액 …)을 다시 붙인다.
         # 조항 표시에는 그 조각 첫 줄의 첫 칸(용어 이름 등)을 덧붙인다.
         header = lines[0] if HEADER_ROW.match(lines[0]) else None

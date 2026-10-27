@@ -35,6 +35,7 @@
 | `retrieval/` | 검색·답변 (색인, 검색, `answer()`, 프롬프트) | 최윤지 |
 | `rules/` | 규칙·계산 (규칙표, 계산 함수, 횟수 세기) | 정재우 |
 | `eval/` · `app/` | 화면·연결 (팀 정답, Streamlit 화면, PR 확인과 main 합치기) | 이윤지 |
+| `agent/` | 약관 자동 수집 에이전트 (약관 PDF 가져오기, 단계 순서대로 부르기) | 이윤지 |
 
 남의 폴더나 공용 파일(`CONTRACT.md`, `schemas.py`, `requirements.txt`, 이 파일)을 고칠 때는 먼저 사람에게 알려요.
 
@@ -80,7 +81,7 @@ python schemas.py --codebook               # 코드표
 python schemas.py --json-schema AnswerDraft  # LLM 구조화 출력 스키마 (ExtractedInput·ExtractedNumbers도 같은 방법)
 python schemas.py --sync-contract           # 코드표·규칙표 예시를 바꿨을 때 CONTRACT.md 다시 채우기
 python eval/gold/build_gold_team_v0.py      # 팀 정답 다시 만들기(검증 포함)
-python -m unittest rules.test_calc data.test_versions data.test_certificate data.test_aliases retrieval.test_pipeline retrieval.test_search
+python -m unittest rules.test_calc data.test_versions data.test_certificate data.test_aliases retrieval.test_pipeline retrieval.test_search agent.test_agent
 streamlit run app/app.py                    # 화면 (검색·LLM 답변은 .env의 OPENAI_API_KEY 필요)
 gh pr view <번호>                           # 지난 작업의 이유와 확인 방법
 ```

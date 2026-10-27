@@ -1,6 +1,6 @@
 """chunks.jsonl 점검 (완료 기준: 검색 대상 쪽이 빠짐없이 조각이 되고, 무작위 10쪽이 원문과 같음).
 
-    python data/check_chunks.py                       약속 모양·쪽 빠짐·id 규칙·문서 목록과의 일치·시행일 필터를 본다
+    python data/check_chunks.py                       약속 모양·쪽 빠짐·id 규칙·제목만 있는 조각·문서 목록과의 일치·시행일 필터를 본다
     python data/check_chunks.py --compare 10          무작위 10쪽을 원문(pdftotext)과 조각으로 나란히 써 둔다
     python data/check_chunks.py --doc FSC_GEN5_QA_2605   한 문서의 조각을 PDF 쪽·인쇄 쪽과 함께 모두 써 둔다
 
@@ -25,6 +25,7 @@ from chunk_text import load_documents  # noqa: E402
 from schemas import Chunk, chunk_passes, read_jsonl  # noqa: E402
 
 ID_RE = re.compile(r"^(?P<doc>[A-Z0-9_]+)-p(?P<page>\d{3})-(?P<seq>\d{2})$")
+TITLE_ONLY = re.compile(r"^■\s*\S{1,20}$")  # '■ 상해사고'만 있는 조각: 제목은 뒤따르는 표 조각에 붙어야 한다
 
 
 def check(chunks: list[Chunk]) -> list[str]:
@@ -49,6 +50,9 @@ def check(chunks: list[Chunk]) -> list[str]:
             problems.append(f"{doc_id}: 조각이 없는 검색 대상 쪽 {missing}")
         if outside:
             problems.append(f"{doc_id}: 검색 범위 밖 쪽의 조각 {outside}")
+    for c in chunks:
+        if TITLE_ONLY.match(c.text):
+            problems.append(f"{c.chunk_id}: 제목만 있는 조각이에요({c.text!r})")
     problems += check_documents(chunks)
     return problems
 

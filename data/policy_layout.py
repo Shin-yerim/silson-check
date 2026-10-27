@@ -11,7 +11,8 @@
   - 보통약관: '보통약관' 간지 다음 쪽부터 빈 쪽·다음 간지 앞까지
   - 실손 특별약관: '제1장 비급여 실손의료비 특별약관' 간지 다음 쪽부터 빈 쪽·'제2장 제도성 특별약관' 간지 앞까지.
     5세대는 '특별약관2(비중증 비급여 실손의료비)【갱신계약】' 제목이 있는 쪽에서 특별약관1·2를 나눈다.
-- 표지에서 보종(상품코드)·판 이름을 읽는다(예: 보종 25369, (26.07)). 메타데이터와 맞는지 대조할 때 쓴다.
+- 표지에서 보종(상품코드)·판 이름·상품명을 읽는다(예: 보종 25369, (26.07), KB손보 실손의료비보장보험(무배당)(26.07)).
+  메타데이터와 맞는지 대조하고, 문서·판 목록 칸을 채울 때 쓴다(data/register_policy.py).
 """
 
 import argparse
@@ -41,6 +42,7 @@ MAIN_SEPARATOR = re.compile(r"^보통약관$")
 SPECIAL_SEPARATOR = re.compile(r"제1장 비급여 실손의료비 특별약관$")
 COVER_CODE = re.compile(r"보종\s*(\d{5})")
 COVER_LABEL = re.compile(r"\(무배당\)\s*\((\d{2}\.\d{2})\)")
+COVER_NAME = re.compile(r"^(KB손보\s*\S+)\s*\n\s*(\(무배당\)\s*\(\d{2}\.\d{2}\))", re.M)  # 'KB손보 실손의료비보장보험' / '(무배당)(26.07)'
 
 
 @dataclass
@@ -50,6 +52,7 @@ class PolicyLayout:
     page_offset: int                   # PDF 쪽 - 인쇄 쪽
     product_code: str | None           # 표지의 보종
     version_label: str | None          # 표지의 판 이름(26.07)
+    product_name: str | None = None    # 표지의 상품명: KB손보 실손의료비보장보험(무배당)(26.07)
     ranges: list[tuple[int, int, str]] = field(default_factory=list)  # (PDF 시작, 끝, 구간 이름), 검색 포함 구간만
     problems: list[str] = field(default_factory=list)
 
@@ -158,8 +161,10 @@ def read_layout(pdf_path: Path) -> PolicyLayout:
     offset, share = page_offset(printed)
     cover = texts[0] if texts else ""
     code, label = COVER_CODE.search(cover), COVER_LABEL.search(cover)
+    name = COVER_NAME.search(cover)
     layout = PolicyLayout(pdf_path, detect_generation(texts), offset,
-                          code.group(1) if code else None, label.group(1) if label else None)
+                          code.group(1) if code else None, label.group(1) if label else None,
+                          name.group(1) + name.group(2).replace(" ", "") if name else None)
     if layout.generation is None:
         layout.problems.append("4·5세대 실손 특별약관 제목이 없어요(1~3세대 등 범위 밖)")
         return layout
@@ -190,7 +195,7 @@ def main(argv: list[str]) -> int:
     for p in paths:
         lay = read_layout(p)
         print(f"{p.name}\n  doc_id {lay.doc_id} · {lay.generation}세대 · 판 {lay.version_label} · 보종 {lay.product_code}"
-              f" · 쪽 차이 {lay.page_offset:+d}")
+              f" · 쪽 차이 {lay.page_offset:+d}\n  상품명 {lay.product_name}")
         for s, e, name in lay.ranges:
             print(f"  PDF {s:3d}~{e:3d} (인쇄 {s - lay.page_offset}~{e - lay.page_offset})  {name}")
         for prob in lay.problems:

@@ -43,11 +43,11 @@ class TeamPolicyLayoutTest(unittest.TestCase):
             self.assertEqual(sorted((s, e) for s, e, _ in lay.ranges), inc, name)
 
     def test_cover_matches_version_list(self):
-        """표지에서 읽은 doc_id·보종·판 이름이 판 목록과 같다."""
+        """표지에서 읽은 doc_id·보종·판 이름·상품명이 판 목록과 같다."""
         for lay in self.layouts.values():
             v = self.versions[lay.doc_id]
-            self.assertEqual((lay.product_code, lay.version_label, lay.generation),
-                             (v["product_code"], v["version_label"], v["generation"]), lay.doc_id)
+            self.assertEqual((lay.product_code, lay.version_label, lay.generation, lay.product_name),
+                             (v["product_code"], v["version_label"], v["generation"], v["product_name"]), lay.doc_id)
             searched = sorted({p for s, e, _ in lay.ranges for p in range(s, e + 1)})
             listed = sorted({p for r in v["search_pages"] for p in range(r["start"], r["end"] + 1)})
             self.assertEqual(searched, listed, lay.doc_id)

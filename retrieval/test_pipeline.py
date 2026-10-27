@@ -195,11 +195,23 @@ class PipelineTest(unittest.TestCase):
         for gid, g in self.gold.items():  # 정답 30문항 중 범위 밖 주제는 Q28 하나
             self.assertEqual(P.out_of_topic(g.input.question), gid == "Q28", gid)
 
+    def test_out_of_topic_boundary_cases(self):
+        """10/26 보강: 목록 밖 사고 배상(합의금 등), '청구'가 든 다른 상품 질문, 계약·상품 질문(보험료·해지·가입 권유)."""
+        for q in ("교통사고 합의금은 얼마예요?", "교통사고 합의금 청구하면 얼마 받아요?", "휴업손해 위자료는 얼마나 나와요?",
+                  "자동차보험 대인 보상 한도가 어떻게 돼요?", "운전자보험 벌금 청구는 어떻게 해요?",
+                  "종신보험 사망보험금 청구 서류가 뭐예요?", "실손 보험료가 내년에 얼마나 올라요?",
+                  "실손 해지하면 환급금 있어요?", "어떤 보험에 가입하는 게 좋을까요?"):
+            self.assertTrue(P.out_of_topic(q), q)
+        for q in ("교통사고로 다쳐서 치료받았는데 실손 되나요?", "교통사고 합의 끝났는데 병원 치료비는 실손으로 되나요?",
+                  "도수치료 받으면 내년 보험료 오르나요?", "실손 청구는 어떻게 해요?", "얼마 받을 수 있어요?",
+                  "영수증에 급여로 찍혀 있는데 청구하면 얼마예요?", "2019년에 가입한 실손인데 도수치료 받으면 얼마 나와요?"):
+            self.assertFalse(P.out_of_topic(q), q)  # 실손·치료 맥락이 있거나 주제를 모르면 계산·되묻기로
+
     def test_calc_not_supported_is_not_converted(self):
-        # 아직 계산하지 않는 범위의 예: 같은 날 치료가 다른 항목(일반 외래 + 체외충격파). 정답 30문항에는 이제 이런 문항이 없다
-        # (rules/same-day-items에서 Q13이 not_covered로 계산되도록 바뀜).
+        # 아직 계산하지 않는 범위의 예: 같은 날 다른 치료 중 일부가 계산 범위 밖(일반 외래 + 급여 칸 체외충격파).
+        # 같은 날 다른 치료는 이제 치료마다 계산해 합치지만(rules/mixed-items), 급여 통원이 섞이면 합계를 내지 않는다.
         q10 = self.gold["Q10"].input
-        extra = VisitItem(treatment="eswt", body_parts=["shoulder"], cost_krw=50000, billing_category="nonbenefit")
+        extra = VisitItem(treatment="eswt", body_parts=["shoulder"], cost_krw=50000, billing_category="benefit")
         ui = q10.model_copy(update={"visit": q10.visit.model_copy(update={"items": [extra]})})
         with self.assertRaises(CalcNotSupported):
             self.direct_calc(ui)
@@ -726,6 +738,114 @@ class FatigueInputTest(unittest.TestCase):
             self.assertEqual((a.shown_status, a.calc.reason), ("not_covered", "NC_POLICY_EXCLUSION"))
             self.assertNotIn(P.FATIGUE_UNCONFIRMED, a.layers[2].text)
             self.assertNotIn("ASK_DISEASE", a.ask_back)
+
+    def q17_with(self, disease):
+        """정답 Q17(6/20 비급여 도수, '피로 풀려고')에 비용 8만 원을 넣고 질환 칸만 바꾼 합성 입력."""
+        q17 = self.gold["Q17"].input
+        return q17.model_copy(update={"visit": q17.visit.model_copy(update={"disease": disease, "cost_krw": 80000})})
+
+    @unittest.skipUnless(V04, "약속 v0.4(PR #17) 병합 뒤에 확인")
+    def test_unconfirmed_fatigue_amount_is_conditional(self):
+        """10/26: 화면에서 '모르겠어요'면 50,000원이 확정처럼 보였다. 상태·금액은 calculate() 그대로 두고,
+        ①은 '질환 치료라면 50,000원 / 단순 피로였다면 보상하지 않음'을 둘 다 계산 코드 결과로 말한다."""
+        llm = FakeLLM(layers=[DraftLayer(layer="policy_amount", text="이번 도수치료는 보장됩니다. 3대비급여 표가 근거예요.",
+                                         source_ids=[])])
+        with patch.object(P, "_call_llm", llm):
+            ui = self.q17_with(None)
+            a = P.answer(ui, FINAL)
+        expected = PipelineTest.direct_calc(self, ui)
+        self.assertEqual((a.shown_status, a.shown_amount_krw), (expected.amount_status, expected.amount_krw))
+        self.assertEqual((a.shown_status, a.shown_amount_krw), ("computed", 50000))  # 금액을 덮어쓰지 않음
+        policy = a.layers[0].text
+        self.assertTrue(policy.startswith("치료 목적이 확인되지 않아 보상 여부를 아직 정하지 않았어요."))
+        self.assertIn("진단받은 질환·통증 치료였다면 약관상 예상 금액은 50,000원이에요.", policy)
+        self.assertIn("단순한 피로를 풀려는 치료였다면 약관의 '보상하지 않는 사항'이라 보상하지 않아요.", policy)
+        self.assertNotIn("약관상 예상 금액은 50,000원이에요.\n", policy)        # 조건 없는 단정 문장이 없음
+        self.assertNotIn("보장됩니다", policy)                                     # LLM의 보장 단정은 뺌
+        self.assertIn("3대비급여 표가 근거예요.", policy)
+        self.assertTrue(any(c.page_pdf in (83, 84) and c.doc_id == "KB_4G_2602" for c in a.layers[0].citations))  # 면책 조항
+        self.assertIn("ASK_DISEASE", a.ask_back)
+        self.assertIn(P.FATIGUE_UNCONFIRMED, a.layers[2].text)
+        self.assertIn("[확인 전 조건]", llm.calls[-1][1])
+
+    @unittest.skipUnless(V04, "약속 v0.4(PR #17) 병합 뒤에 확인")
+    def test_confirmed_conditions_keep_normal_answer(self):
+        """조건 충족(단순 피로) → not_covered, 불충족(질환 치료 확인) → 기존 금액 답변 그대로. 둘 다 확인 안내·되묻기 없음."""
+        llm = FakeLLM(layers=[DraftLayer(layer="policy_amount", text="이번 도수치료는 보장됩니다.", source_ids=[])])
+        with patch.object(P, "_call_llm", llm):
+            yes = P.answer(self.q17_with("simple_fatigue"), FINAL)
+            no = P.answer(self.q17_with("other"), FINAL)
+        self.assertEqual((yes.shown_status, yes.calc.reason), ("not_covered", "NC_POLICY_EXCLUSION"))
+        self.assertEqual((no.shown_status, no.shown_amount_krw), ("computed", 50000))
+        self.assertTrue(no.layers[0].text.startswith("약관상 예상 금액은 50,000원이에요."))
+        self.assertIn("이번 도수치료는 보장됩니다.", no.layers[0].text)          # 확인된 계산이면 LLM 보장 문장을 남김
+        self.assertNotIn("[확인 전 조건]", llm.calls[-1][1])
+        for a in (yes, no):
+            self.assertNotIn("ASK_DISEASE", a.ask_back)
+            self.assertNotIn(P.FATIGUE_UNCONFIRMED, a.layers[2].text)
+
+
+class GenerationScopedDocTest(unittest.TestCase):
+    """CONTRACT 4.1: 금융위 5세대 Q&A는 5세대에만 근거로 쓴다. 실제 Q08(4세대 26.02 증식치료)의 ②에 Q&A 2번이 인용됐다."""
+
+    FSC_Q2 = "FSC_GEN5_QA_2605-p002-02"  # 2번: 5세대 비중증 근골격계 제외(증식치료·도수치료 등)
+
+    def setUp(self):
+        use_fake_embedding(self)
+        for p in [patch.object(P, "EMBEDDING_MODEL", FAKE), patch.object(P, "_call_llm", FakeLLM())]:
+            p.start()
+            self.addCleanup(p.stop)
+        self.gold = gold_items()
+        self.cm = {c.chunk_id: c for c in S.load_chunks()}
+
+    def test_scope_comes_from_rule_table(self):
+        scoped = P.public_doc_generations()
+        self.assertEqual(scoped, {"FSC_GEN5_QA_2605": frozenset({5})})   # 규칙표 FSC_G5_MANAGED_BENEFIT의 적용 판 = 5세대
+        self.assertTrue(P.fits_generation("FSC_GEN5_QA_2605", 5))
+        self.assertFalse(P.fits_generation("FSC_GEN5_QA_2605", 4))
+        self.assertFalse(P.fits_generation("FSC_GEN5_QA_2605", None))    # 판을 모르면 세대 전용 문서는 쓰지 않음
+        for doc in ("FSS_ESWT_2607", "FSS_MANUAL_2601", "MOHW_MANUAL_QA_2607", "FSS_CASE_157"):
+            self.assertTrue(P.fits_generation(doc, 4) and P.fits_generation(doc, 5) and P.fits_generation(doc, None), doc)
+
+    def answer_with_fsc_candidate(self, gid):
+        """search()가 금융위 Q&A 2번을 공개 기준 후보 1순위로 돌려줄 때(실제 Q08 검색 결과)의 answer()."""
+        real_search = S.search
+        c = self.cm[self.FSC_Q2]
+        fsc = RetrievedChunk(rank=1, chunk_id=c.chunk_id, doc_id=c.doc_id, layer=c.layer, page_pdf=c.page_pdf)
+
+        def fake_search(query, doc_id, visit_date, config, **kw):
+            rs = real_search(query, doc_id, visit_date, config, **kw)
+            return [fsc] + [r.model_copy(update={"rank": r.rank + 1}) for r in rs if r.chunk_id != fsc.chunk_id]
+
+        real_select = P.select_evidence
+        self.public_pool = []
+
+        def spy_select(candidates, chunk_map, calc, terms, k, public_candidates=None, **kw):
+            self.public_pool = [r.chunk_id for r in (public_candidates or [])]
+            return real_select(candidates, chunk_map, calc, terms, k, public_candidates, **kw)
+
+        with patch.object(P, "search", fake_search), patch.object(P, "select_evidence", spy_select):
+            return P.answer(self.gold[gid].input, FINAL)
+
+    def test_gen4_does_not_cite_gen5_qa(self):
+        a = self.answer_with_fsc_candidate("Q08")  # 4세대 26.02 증식치료
+        self.assertEqual(a.doc_id, "KB_4G_2602")
+        self.assertNotIn(self.FSC_Q2, self.public_pool)                          # 근거 후보에서 빠짐
+        self.assertNotIn(self.FSC_Q2, [r.chunk_id for r in a.search_scope.retrieved])
+        self.assertFalse(any(c.doc_id == "FSC_GEN5_QA_2605" for l in a.layers for c in l.citations))
+        self.assertTrue(self.public_pool)                                         # 다른 공개 기준 후보는 남음
+        self.assertNotIn("FSC_GEN5_QA_2605", a.search_scope.doc_ids_searched)
+        self.assertIn("FSS_MANUAL_2601", a.search_scope.doc_ids_searched)       # 다른 공개 기준은 그대로
+        self.assertEqual((a.shown_status, a.shown_amount_krw), ("computed", 140000))
+
+    def test_gen5_keeps_gen5_qa(self):
+        """5세대에서는 금융위 Q&A가 근거 후보로 그대로 넘어간다. 최종 근거로 뽑힐지는 기존 근거 고르기(계산 근거 쪽 우선)가
+        정한다(Q14는 계산 근거인 복지부 안내가 먼저라 실제 출력에서도 복지부를 인용했다)."""
+        a = self.answer_with_fsc_candidate("Q14")  # 5세대 비중증 도수치료
+        self.assertEqual(a.doc_id, "KB_5G_2607")
+        self.assertEqual(self.public_pool[0], self.FSC_Q2)
+        self.assertIn("FSC_GEN5_QA_2605", a.search_scope.doc_ids_searched)
+        self.assertEqual((a.shown_status, a.calc.reason), ("not_covered", "NC_GEN5_NONSEVERE_EXCLUDED"))
 
 
 class GuardInFlowTest(unittest.TestCase):

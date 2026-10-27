@@ -1,0 +1,469 @@
+"""새 판 규칙표 자동 확인(rules/draft.py) 테스트. 팀 약관을 '목록에 없던 새 판'으로 치고 다시 들여온다.
+
+- 진짜 다른 판: 24.01판을 새 판으로 치고 26.02판 규칙에서 옮긴다(규칙표에서 24.01을 뺌).
+- 복사 판: 26.02·26.07 조각을 다른 doc_id(KB_4G_2699·KB_5G_2699)로 복사해 새 판으로 친다. 복사본만 고쳐
+  '숫자 한 곳만 바뀜'·'조항이 더해짐'·'쪽 하나 끼움' 같은 경우를 만든다(옛 판 근거 조각은 그대로).
+금액이 나가는 길(자동 확인 통과 → 규칙표)이라 '조용히 통과'를 가장 먼저 막는다. LLM은 가짜 함수, 파일은 임시 폴더에만 쓴다.
+판 목록·규칙표는 팀 약관 세 판만 쓰고 옮겨 올 판도 정해 둔다(실제 규칙표에 새 판이 들어와도 테스트가 바뀌지 않게).
+
+실행(저장소 맨 위에서): python -m unittest rules.test_draft
+"""
+
+import json
+import shutil
+import sys
+import tempfile
+import unittest
+from datetime import date
+from pathlib import Path
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from schemas import Chunk, ExtractedNumber, ExtractedNumbers, GoldItem, load_rule_table, read_jsonl  # noqa: E402
+from rules import draft as D  # noqa: E402
+from rules.calc import CalcNotSupported, calculate  # noqa: E402
+from rules.test_calc import GOLD, calc_input_from_gold  # noqa: E402
+
+BASE = {"KB_4G_2401", "KB_4G_2602", "KB_5G_2607"}
+ALL_RULES = load_rule_table(D.RULES_PATH)
+RULES = [r for r in ALL_RULES if not D.VERSION_TAIL_RE.search(r.rule_id)]   # 새 판(_V…) 줄은 뺀 팀 규칙표
+VERSIONS = [v for v in D.load_versions() if v.doc_id in BASE]
+DOCUMENTS = D.load_documents()
+CHUNKS = D.load_chunks_by_doc()
+ORIG = {r.rule_id: r for r in RULES}
+
+
+def without(doc_id, rules=RULES):
+    """규칙표에서 doc_id를 뺀다(그 판에만 걸린 줄은 지움)."""
+    out = []
+    for r in rules:
+        ids = [d for d in r.doc_ids if d != doc_id]
+        if ids:
+            out.append(r.model_copy(update={"doc_ids": ids}))
+    return out
+
+
+def fake_new(base, new_id, mod=lambda c: c, sale_from=date(2026, 5, 1), extra=()):
+    """base 판 조각을 new_id로 복사한 새 판. mod로 복사본 조각만 고치고 extra 조각을 더한다. (판 목록, 문서 목록, 조각)."""
+    v = next(v for v in VERSIONS if v.doc_id == base)
+    versions = VERSIONS + [v.model_copy(update={"doc_id": new_id, "version_label": "26.99", "product_code": "99999",
+                                                "sale_from": sale_from, "sale_to": None})]
+    documents = dict(DOCUMENTS, **{new_id: dict(DOCUMENTS[base], doc_id=new_id)})
+    chunks = dict(CHUNKS)
+    chunks[new_id] = [mod(c.model_copy(update={"doc_id": new_id, "chunk_id": c.chunk_id.replace(base, new_id)}))
+                      for c in CHUNKS[base]] + list(extra)
+    return versions, documents, chunks
+
+
+def edit(chunk_id, old, new):
+    def mod(c):
+        if c.chunk_id.endswith(chunk_id):
+            assert old in c.text, (chunk_id, old)
+            return c.model_copy(update={"text": c.text.replace(old, new, 1)})
+        return c
+    return mod
+
+
+def by_source(drafts):
+    return {d.source_id: d for d in drafts}
+
+
+class Gen4Test(unittest.TestCase):
+    NEW = "KB_4G_2699"
+
+    def drafts(self, mod=lambda c: c, extra=()):
+        versions, documents, chunks = fake_new("KB_4G_2602", self.NEW, mod, extra=extra)
+        src, ds = D.make_drafts(self.NEW, RULES, versions, chunks, documents, "KB_4G_2602")
+        return D.check_result(self.NEW, src, ds), by_source(ds)
+
+    def test_real_other_version_2401(self):
+        """24.01판을 새 판으로 치고 26.02판 규칙을 옮김. 21줄은 쪽·값이 사람이 대조한 규칙표 그대로 통과.
+        면책 조각은 26.02에만 '(흉터)'가 있어 피로 면책 3줄이 걸린다(조각이 다르면 건다, 10/27 결정)."""
+        src, ds = D.make_drafts("KB_4G_2401", without("KB_4G_2401"), VERSIONS, CHUNKS, DOCUMENTS, "KB_4G_2602")
+        result = D.check_result("KB_4G_2401", src, ds)
+        self.assertEqual(result.rows, 24)
+        self.assertEqual({f.source_id for f in result.flagged},
+                         {"G4_NBI_EXCL_FATIGUE", "G4_NBD_EXCL_FATIGUE", "G4_3NB_EXCL_FATIGUE"})
+        self.assertTrue(all(f.reason == "context_changed" and "흉터" in f.detail for f in result.flagged), result.summary())
+        for d in ds:
+            want = ORIG[d.source_id]
+            self.assertEqual((d.row.value, d.row.evidence.page_pdf, d.row.evidence.page_printed),
+                             (want.value, want.evidence.page_pdf, want.evidence.page_printed), d.source_id)
+            self.assertEqual(d.row.rule_id, d.source_id + "_V2401")
+            if d.passed:
+                self.assertEqual((d.row.doc_ids, d.row.status, d.row.checked_by), (["KB_4G_2401"], "verified", D.AUTO_CHECKER))
+
+    def test_copy_passes_with_same_pages(self):
+        result, ds = self.drafts()
+        self.assertTrue(result.passed, result.summary())
+        for s, d in ds.items():
+            self.assertEqual(d.row.evidence.page_pdf, ORIG[s].evidence.page_pdf, s)
+
+    def test_one_line_of_shared_table_changed(self):
+        """3대비급여 <표1>의 도수치료 줄만 30% → 40%. 주사·MRI 줄에는 같은 문장이 남아 있어도 걸려야 한다(1차 검수 A)."""
+        line = next(l for l in next(c for c in CHUNKS["KB_4G_2602"] if c.chunk_id == "KB_4G_2602-p079-02").text.splitlines()
+                    if "합산하여 350만원" in l)
+        result, ds = self.drafts(edit("-p079-02", line, line.replace("30% 중 큰 금액", "40% 중 큰 금액")))
+        self.assertFalse(result.passed)
+        self.assertEqual(ds["G4_3NB_MSK_DED_FIXED"].reason, "number_changed")
+        self.assertEqual(ds["G4_3NB_MSK_DED_RATIO"].reason, "sibling_flagged")
+        self.assertEqual(ds["G4_3NB_MSK_DED_RATIO"].row.status, "draft")
+
+    def test_same_sentence_other_coverage_changed(self):
+        """질병비급여 문장(p.78)만 100회 → 180회. 상해비급여의 같은 문장(p.76)에 붙어 통과하면 안 된다(1차 검수 B)."""
+        result, ds = self.drafts(edit("-p078-01", "통원 100회를 한도", "통원 180회를 한도"))
+        self.assertEqual(ds["G4_NBD_OUT_VISITS"].reason, "number_changed")
+        self.assertFalse(result.passed)
+
+    def test_page_inserted(self):
+        """p.78과 p.79 사이에 쪽이 하나 끼면 뒤쪽 줄은 한 쪽씩 밀리고, 앞쪽 줄은 그대로. 애매한 줄은 걸린다(1차 검수 C)."""
+        def bump(c):
+            if c.page_pdf >= 79:
+                return c.model_copy(update={"page_pdf": c.page_pdf + 1,
+                                            "page_pdf_end": None if c.page_pdf_end is None else c.page_pdf_end + 1})
+            return c
+        result, ds = self.drafts(bump)
+        for s, d in ds.items():
+            if d.passed:
+                want = ORIG[s].evidence.page_pdf
+                self.assertEqual(d.row.evidence.page_pdf, want + (1 if want >= 79 else 0), s)
+        self.assertEqual(ds["G4_NBI_OUT_DED_FIXED"].reason, "page_unclear")
+        self.assertEqual((ds["G4_NBI_OUT_VISITS"].passed, ds["G4_NBI_OUT_VISITS"].row.evidence.page_pdf), (True, 77))
+
+    def test_clause_added_outside_quote(self):
+        """인용은 그대로인데 같은 표에 '다만, 체외충격파치료는 보상하지 않습니다'가 더해짐 → 걸린다(2차 검수 1)."""
+        result, ds = self.drafts(edit("-p079-02", "50회까지 보상합니다.", "50회까지 보상합니다. 다만, 체외충격파치료는 보상하지 않습니다."))
+        self.assertFalse(result.passed)
+        self.assertEqual(ds["G4_3NB_MSK_FIRST_BLOCK"].reason, "context_changed")
+        self.assertIn("체외충격파치료는보상하지않습니다", ds["G4_3NB_MSK_FIRST_BLOCK"].detail)
+
+    def test_period_changed_right_before_quote(self):
+        """인용 바로 앞 '1년 단위로' → '2년 단위로'(2차 검수 1 B)."""
+        result, ds = self.drafts(edit("-p079-02", "1년 단위로 각 상해", "2년 단위로 각 상해"))
+        self.assertEqual(ds["G4_3NB_MSK_ANNUAL_AMOUNT"].reason, "context_changed")
+
+    def test_chunk_boundaries_changed(self):
+        """글은 같고 p.79 표가 p.78~79 조각으로 묶임 → 쪽을 조각 첫 쪽으로 정하지 않고 건다(2차 검수 3)."""
+        def merge(c):
+            if c.chunk_id.endswith("-p079-02"):
+                return c.model_copy(update={"page_pdf": 78, "page_pdf_end": 79})
+            return c
+        result, ds = self.drafts(merge)
+        self.assertFalse(ds["G4_3NB_MSK_DED_FIXED"].passed)
+        self.assertEqual(ds["G4_3NB_MSK_DED_FIXED"].reason, "page_unclear")
+
+    def test_duplicate_block_far_away(self):
+        """멀리 떨어진 곳에 350만원 대신 400만원인 같은 특약이 또 있으면 걸린다(2차 검수 5)."""
+        src = next(c for c in CHUNKS["KB_4G_2602"] if c.chunk_id == "KB_4G_2602-p079-02")
+        dup = src.model_copy(update={"doc_id": self.NEW, "chunk_id": f"{self.NEW}-p120-01", "page_pdf": 120,
+                                     "text": src.text.replace("350만원", "400만원")})
+        result, ds = self.drafts(extra=[dup])
+        self.assertEqual(ds["G4_3NB_MSK_ANNUAL_AMOUNT"].reason, "occurrences_changed")
+
+    def test_reworded_quote_not_found(self):
+        result, ds = self.drafts(edit("-p079-02", "최초 10회 보장하고", "처음 10회까지 보장하고"))
+        self.assertEqual(ds["G4_3NB_MSK_FIRST_BLOCK"].reason, "quote_not_found")
+
+    def test_refuses_existing_rows_and_bad_source(self):
+        with self.assertRaises(ValueError):
+            D.make_drafts("KB_4G_2602", RULES, VERSIONS, CHUNKS, DOCUMENTS, "KB_4G_2401")
+        versions, documents, chunks = fake_new("KB_4G_2602", self.NEW)
+        for bad in ("KB_4G_9999", self.NEW, "KB_5G_2607"):
+            with self.assertRaises(ValueError):
+                D.make_drafts(self.NEW, RULES, versions, chunks, documents, bad)
+
+    def test_source_version_is_closest_human_checked(self):
+        for sale_from, want in ((date(2024, 2, 1), "KB_4G_2401"), (date(2026, 5, 1), "KB_4G_2602")):
+            versions, _, _ = fake_new("KB_4G_2602", self.NEW, sale_from=sale_from)
+            new = next(v for v in versions if v.doc_id == self.NEW)
+            self.assertEqual(D.source_version(new, versions, RULES).doc_id, want)
+        # 자동 확인만 된 판(26.02를 자동확인으로 바꿔 봄)은 더 가까워도 원본으로 쓰지 않는다
+        auto = [r.model_copy(update={"doc_ids": ["KB_4G_2602"], "checked_by": D.AUTO_CHECKER})
+                if r.layer == "policy" and r.doc_ids == ["KB_4G_2401", "KB_4G_2602"] else r for r in RULES]
+        auto += [r.model_copy(update={"rule_id": r.rule_id + "_V2401", "doc_ids": ["KB_4G_2401"]})
+                 for r in RULES if r.layer == "policy" and r.doc_ids == ["KB_4G_2401", "KB_4G_2602"]]
+        versions, _, _ = fake_new("KB_4G_2602", self.NEW)
+        new = next(v for v in versions if v.doc_id == self.NEW)
+        self.assertEqual(D.source_version(new, versions, auto).doc_id, "KB_4G_2401")
+
+    def test_notes_do_not_pile_up(self):
+        _, ds = self.drafts()
+        again = ds["G4_3NB_MSK_DED_FIXED"].row
+        self.assertIn("(KB_4G_2602)", again.note)
+        self.assertEqual(D.base_note(again.note), ORIG["G4_3NB_MSK_DED_FIXED"].note)
+        self.assertIsNone(D.base_note("[자동 확인] ← G4_X (KB_4G_2602)"))
+
+    def test_row_to_csv_round_trip(self):
+        for cells, r in zip(D.read_table_cells(), ALL_RULES):
+            self.assertEqual(D.row_to_csv(r), cells, r.rule_id)
+
+
+class Gen5Test(unittest.TestCase):
+    NEW = "KB_5G_2699"
+
+    def drafts(self, mod=lambda c: c, drop_page=None):
+        versions, documents, chunks = fake_new("KB_5G_2607", self.NEW, mod)
+        if drop_page:
+            chunks[self.NEW] = [c for c in chunks[self.NEW] if not c.page_pdf <= drop_page <= (c.page_pdf_end or c.page_pdf)]
+        src, ds = D.make_drafts(self.NEW, RULES, versions, chunks, documents, "KB_5G_2607")
+        return D.check_result(self.NEW, src, ds), by_source(ds)
+
+    def test_copy_passes_including_public_standard_row(self):
+        result, ds = self.drafts()
+        self.assertTrue(result.passed, result.summary())
+        self.assertEqual(result.rows, 43)
+        fsc = ds["FSC_G5_MANAGED_BENEFIT"].row
+        self.assertEqual((fsc.doc_ids, fsc.evidence.doc_id, fsc.status), ([self.NEW], "FSC_GEN5_QA_2605", "verified"))
+
+    def test_leading_digit_change(self):
+        """'5만원과' → '15만원과'. 앞자리 숫자가 붙어도 같은 문장으로 보면 안 된다(1차 검수 D)."""
+        result, ds = self.drafts(edit("-p096-05", "5만원과", "15만원과"))
+        self.assertEqual(ds["G5_NSI_OUT_DED_FIXED"].reason, "number_changed")
+
+    def test_annual_amount_change(self):
+        result, ds = self.drafts(lambda c: c.model_copy(update={"text": c.text.replace("350만원", "400만원")}))
+        self.assertEqual(ds["G5_S3NB_MSK_ANNUAL_AMOUNT"].reason, "number_changed")
+        self.assertEqual(ds["G5_S3NB_MSK_ANNUAL_AMOUNT"].row.value, 3500000)
+        self.assertEqual(ds["G5_S3NB_MSK_ANNUAL_COUNT"].reason, "sibling_flagged")
+
+    def test_clause_removed_from_other_rider(self):
+        """특약2의 '단순한 피로' 면책 문장이 빠지면 특약1의 같은 문장에 붙어 통과하면 안 된다(2차 검수 2)."""
+        result, ds = self.drafts(edit("-p103-01", "단순한 피로 또는 권태", "단순한 권태"))
+        for rid in ("G5_NSI_EXCL_FATIGUE", "G5_NSD_EXCL_FATIGUE", "G5_NSMRI_EXCL_FATIGUE"):
+            self.assertFalse(ds[rid].passed, rid)
+
+    def test_missing_page(self):
+        result, ds = self.drafts(drop_page=86)
+        self.assertIn(ds["G5_S3NB_MSK_DED_FIXED"].reason, ("quote_not_found", "occurrences_changed"))
+        self.assertFalse(result.passed)
+
+
+class DraftRulesFilesTest(unittest.TestCase):
+    """draft_rules()가 쓰는 파일: 통과면 규칙표, 걸리면 rules/drafts/. 임시 폴더에 저장소 파일을 복사해 돌린다."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp)
+        self.paths = {"rules_path": self.tmp / "rule_table.csv", "drafts_dir": self.tmp / "drafts",
+                      "chunks_path": self.tmp / "chunks.jsonl", "versions_path": self.tmp / "policy_versions.json",
+                      "documents_path": self.tmp / "documents.json"}
+        D.write_table_cells([D.row_to_csv(r) for r in RULES], self.paths["rules_path"])
+
+    def setup_new(self, mod=lambda c: c, new="KB_4G_2699"):
+        versions, documents, chunks = fake_new("KB_4G_2602", new, mod)
+        self.paths["versions_path"].write_text(json.dumps([v.model_dump(mode="json") for v in versions], ensure_ascii=False),
+                                               encoding="utf-8")
+        self.paths["documents_path"].write_text(json.dumps(list(documents.values()), ensure_ascii=False), encoding="utf-8")
+        with open(self.paths["chunks_path"], "w", encoding="utf-8") as f:
+            for cs in chunks.values():
+                for c in cs:
+                    f.write(c.model_dump_json() + "\n")
+        return new
+
+    def run_draft(self, new, **kw):
+        return D.draft_rules(new, source_doc_id="KB_4G_2602", **self.paths, **kw)
+
+    def accept(self, new):
+        return D.accept_drafts(new, self.paths["rules_path"], self.paths["drafts_dir"])
+
+    def test_pass_goes_to_rule_table(self):
+        new = self.setup_new()
+        result = self.run_draft(new)
+        self.assertTrue(result.passed)
+        rules = load_rule_table(self.paths["rules_path"])
+        self.assertEqual(len(rules), len(RULES) + 24)
+        self.assertEqual(D.version_state(new, rules, self.paths["drafts_dir"]), "auto_checked")
+        self.assertEqual(D.version_state("KB_4G_2602", rules, self.paths["drafts_dir"]), "checked")
+        with self.assertRaises(ValueError):  # 다시 돌려도 두 번 넣지 않는다
+            self.run_draft(new)
+
+    def test_flagged_goes_to_drafts_then_accept(self):
+        new = self.setup_new(edit("-p078-01", "통원 100회를 한도", "통원 180회를 한도"))
+        before = self.paths["rules_path"].read_bytes()
+        result = self.run_draft(new)
+        self.assertFalse(result.passed)
+        self.assertEqual(self.paths["rules_path"].read_bytes(), before)  # 규칙표는 그대로 → 금액 보류
+        pending = D.drafts_path(new, self.paths["drafts_dir"])
+        self.assertEqual(result.written_to, str(pending))
+        self.assertTrue(pending.read_bytes().startswith(b"\xef\xbb\xbf"))  # 엑셀로 열어도 한글이 안 깨지게(2차 검수 4)
+        self.assertEqual(D.version_state(new, RULES, self.paths["drafts_dir"]), "held")
+        self.assertFalse(self.run_draft(new, write=False).passed)  # 확인만은 drafts가 있어도 된다
+        with self.assertRaises(ValueError):  # 사람이 고치는 중인 파일을 덮어쓰지 않는다
+            self.run_draft(new)
+
+        rows = load_rule_table(pending)
+        flagged = [r for r in rows if r.status == "draft"]
+        self.assertEqual({r.rule_id for r in flagged}, {f.rule_id for f in result.flagged})
+        sheet = D.sheet_rows(rows, new, DOCUMENTS)
+        self.assertEqual(len(sheet), len(flagged))
+        self.assertEqual(list(sheet[0]), D.SHEET_COLUMNS)
+
+        self.assertTrue(self.accept(new))  # 아직 draft가 남으면 옮기지 않는다
+        cells = D.read_table_cells(pending)
+        for c in cells:  # 사람이 걸린 줄을 고쳐 verified로(질병 통원 180회)
+            if c["status"] == "draft":
+                if c["rule_id"].startswith("G4_NBD_OUT_VISITS"):
+                    c["value"] = "180"
+                c["status"], c["checked_by"] = "verified", "이윤지"
+        # 줄을 하나 지우면 옮기지 않는다(한도 줄이 빠진 채 계산되지 않게)
+        D.write_table_cells([c for c in cells if not c["rule_id"].startswith("G4_NBD_OUT_CAP_VISIT")], pending)
+        self.assertTrue(any("G4_NBD_OUT_CAP_VISIT" in p for p in self.accept(new)))
+        D.write_table_cells(cells, pending)
+        self.assertTrue(pending.read_bytes().startswith(b"\xef\xbb\xbf"))  # 다시 써도 BOM 유지
+        # 엑셀에 열려 있어 옮길 수 없으면 아무것도 바꾸지 않는다(2차 검수 8)
+        before = self.paths["rules_path"].read_bytes()
+        with mock.patch.object(Path, "rename", side_effect=PermissionError(13, "열려 있음", str(pending))):
+            problems = self.accept(new)
+        self.assertTrue(problems and "열려 있" in problems[0], problems)
+        self.assertEqual(self.paths["rules_path"].read_bytes(), before)
+        self.assertTrue(pending.exists())
+
+        self.assertEqual(self.accept(new), [])
+        self.assertFalse(pending.exists())
+        rules = load_rule_table(self.paths["rules_path"])
+        self.assertEqual(next(r.value for r in rules if r.rule_id == "G4_NBD_OUT_VISITS_V2699"), 180)
+        self.assertEqual(D.version_state(new, rules, self.paths["drafts_dir"]), "auto_checked")
+
+
+class SheetApplyTest(unittest.TestCase):
+    def cells(self):
+        rows = [ORIG["G4_NBI_EXCL_FATIGUE"], ORIG["G4_3NB_MSK_ANNUAL_AMOUNT"], ORIG["G4_NBI_OUT_DED_FIXED"]]
+        return [dict(D.row_to_csv(r), status=s, checked_by=w)
+                for r, s, w in zip(rows, ("draft", "draft", "verified"), ("", "", "정재우"))]
+
+    def test_excel_changed_cells_still_apply(self):
+        """엑셀을 거치면 true → TRUE, 3500000 → 3,500,000으로 바뀐다(1차 검수 3)."""
+        cells = self.cells()
+        sheet = [{"rule_id": "G4_NBI_EXCL_FATIGUE", "값": "TRUE", "PDF 쪽": "83", "결과": "맞음", "대조자": "이윤지"},
+                 {"rule_id": "G4_3NB_MSK_ANNUAL_AMOUNT", "값": "3,500,000", "PDF 쪽": "79", "결과": "맞음", "대조자": "이윤지"}]
+        done, left = D.apply_sheet(cells, sheet)
+        self.assertEqual((len(done), left), (2, []))
+
+    def test_skips_verified_duplicate_and_changed(self):
+        cells = self.cells()
+        sheet = [{"rule_id": "G4_NBI_OUT_DED_FIXED", "값": "30000", "PDF 쪽": "77", "결과": "맞음", "대조자": "누군가"},
+                 {"rule_id": "G4_NBI_EXCL_FATIGUE", "값": "true", "PDF 쪽": "83", "결과": "맞음", "대조자": "이윤지"},
+                 {"rule_id": "G4_NBI_EXCL_FATIGUE", "값": "true", "PDF 쪽": "83", "결과": "다름", "대조자": "이윤지"},
+                 {"rule_id": "G4_3NB_MSK_ANNUAL_AMOUNT", "값": "999", "PDF 쪽": "79", "결과": "맞음", "대조자": "이윤지"}]
+        done, left = D.apply_sheet(cells, sheet)
+        self.assertEqual(done, [])
+        self.assertEqual(cells[2]["checked_by"], "정재우")  # 이미 verified인 줄의 대조자를 덮지 않는다
+        self.assertEqual(len(left), 3)
+
+    def test_human_disagrees_with_auto_checked_row(self):
+        """자동 확인 줄을 사람이 '다름'으로 보면 draft로 돌린다(2차 검수 7)."""
+        cells = self.cells()
+        cells[2]["checked_by"] = D.AUTO_CHECKER
+        sheet = [{"rule_id": "G4_NBI_OUT_DED_FIXED", "값": "30000", "PDF 쪽": "77", "결과": "다름", "대조자": "이윤지",
+                  "대조 메모(다르면 원문 문장)": "4만원"}]
+        D.apply_sheet(cells, sheet)
+        self.assertEqual((cells[2]["status"], cells[2]["checked_by"]), ("draft", ""))
+        self.assertTrue(cells[2]["note"].startswith(D.MARK_HUMAN))
+
+
+class LlmTest(unittest.TestCase):
+    """걸린 줄만, 줄 하나에 호출 한 번. 가짜 LLM."""
+    NEW = "KB_5G_2699"
+    FOREIGN = "다른문서조각표시"
+
+    @classmethod
+    def setUpClass(cls):
+        versions, documents, chunks = fake_new("KB_5G_2607", cls.NEW)
+        chunks[cls.NEW] = [c for c in chunks[cls.NEW] if not c.page_pdf <= 86 <= (c.page_pdf_end or c.page_pdf)]
+        _, ds = D.make_drafts(cls.NEW, RULES, versions, chunks, documents, "KB_5G_2607")
+        cls.rows = [d.row for d in ds]
+        foreign = Chunk(chunk_id="KB_4G_2602-p086-99", doc_id="KB_4G_2602", text=cls.FOREIGN, layer="policy",
+                        generation=4, version_label="26.02", page_pdf=86)
+        cls.chunks = [c for cs in chunks.values() for c in cs] + [foreign]  # 다른 문서 조각이 섞여 와도 그 판 조각만 쓴다
+        cls.targets = D.llm_targets(cls.rows, cls.NEW)
+
+    def fake(self, answer, fail_at=None):
+        calls = []
+
+        def extract(system, user):
+            calls.append(user)
+            if fail_at is not None and len(calls) == fail_at:
+                raise RuntimeError("한도 초과")
+            return answer(user)
+        out, error = D.run_llm(self.rows, self.NEW, self.chunks, extract)
+        return out, error, calls
+
+    def test_targets_skip_non_numeric_values(self):
+        """가입금액(SUM_INSURED)·면책(true) 줄은 걸려도 LLM에 보내지 않는다(1차 검수 2·11)."""
+        versions, documents, chunks = fake_new("KB_4G_2602", "KB_4G_2699", edit("-p084-02", "통원 1회당 20만원", "통원 1회당 30만원"))
+        _, ds = D.make_drafts("KB_4G_2699", RULES, versions, chunks, documents, "KB_4G_2602")
+        caps = [d.row for d in ds if d.source_id.endswith("_OUT_CAP_VISIT")]
+        self.assertTrue(caps and all(r.status == "draft" and r.value == "SUM_INSURED" for r in caps))
+        self.assertFalse({r.rule_id for r in caps} & {r.rule_id for r in D.llm_targets([d.row for d in ds], "KB_4G_2699")})
+
+    def test_only_this_version_chunks(self):
+        _, _, calls = self.fake(lambda user: ExtractedNumbers(items=[]))
+        self.assertEqual(len(calls), len(self.targets))
+        self.assertTrue(all(self.FOREIGN not in c for c in calls))
+
+    def test_value_from_llm_stays_draft(self):
+        def answer(user):
+            param = user.split("규칙 종류(param): ")[1].split(" ")[0]
+            return ExtractedNumbers(items=[ExtractedNumber(param=param, value=40000 if param == "deductible_fixed_krw" else 0.4,
+                                                           source_id=1)])
+        out, error, _ = self.fake(answer)
+        self.assertIsNone(error)
+        d = next(r for r in out if r.rule_id == "G5_S3NB_MSK_DED_FIXED_V2699")
+        self.assertEqual((d.value, d.status), (40000, "draft"))
+        self.assertTrue(d.note.startswith(D.MARK_LLM))
+
+    def test_failure_keeps_paid_results(self):
+        """세 번째 호출에서 실패하면 앞의 두 줄은 돌려준다(1차 검수 6)."""
+        out, error, calls = self.fake(lambda user: ExtractedNumbers(items=[]), fail_at=3)
+        self.assertEqual((len(out), len(calls)), (2, 3))
+        self.assertIsInstance(error, RuntimeError)
+
+
+class CalcTest(unittest.TestCase):
+    """계산과 맞물리는 곳: 걸린 판은 금액 없음, 자동 확인 통과 판은 원래와 같은 금액, draft 줄은 금액 막기."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.gold = {g.item_id: g for g in read_jsonl(GOLD, GoldItem)}
+        q = cls.gold["Q15"]  # 4세대 26.02, 비급여 도수 10만 원. 6/30 진료면 7만 원
+        cls.ci = calc_input_from_gold(q, {"KB_4G_2602": 4}).model_copy(
+            update={"visit": q.input.visit.model_copy(update={"visit_date": date(2026, 6, 30)})})
+
+    def test_held_version_never_computes(self):
+        """걸린 판은 규칙표에 줄이 없다. 그 판 정답 문항 어느 것도 금액이 나오지 않는다(팀 약속 '금액만 보류')."""
+        rules = without("KB_4G_2602")
+        for g in self.gold.values():
+            if g.expected.doc_id == "KB_4G_2602":
+                r = calculate(calc_input_from_gold(g, {"KB_4G_2602": 4}), rules)
+                self.assertNotEqual(r.amount_status, "computed", g.item_id)
+
+    def test_auto_checked_rows_compute_same_amount(self):
+        versions, documents, chunks = fake_new("KB_4G_2602", "KB_4G_2699")
+        _, ds = D.make_drafts("KB_4G_2699", RULES, versions, chunks, documents, "KB_4G_2602")
+        self.assertTrue(all(d.passed for d in ds))
+        ci = self.ci.model_copy(update={"doc_id": "KB_4G_2699"})
+        r = calculate(ci, RULES + [d.row for d in ds])
+        self.assertEqual((r.amount_status, r.amount_krw), ("computed", 70000))
+        self.assertTrue(all(e.doc_id == "KB_4G_2699" for e in r.evidence if e.doc_id.startswith("KB_")))
+
+    def test_draft_rows_block_amount(self):
+        policy = [r.model_copy(update={"status": "draft"}) if r.rule_id == "G4_3NB_MSK_DED_FIXED" else r for r in RULES]
+        with self.assertRaises(CalcNotSupported):
+            calculate(self.ci, policy)
+        self.assertEqual(D.version_state("KB_4G_2602", policy), "held")
+        # 어느 판에도 묶이지 않은 기준 줄(복지부 관리급여)이 draft여도 막는다(1차 검수 7)
+        standard = [r.model_copy(update={"status": "draft"}) if r.rule_id.startswith("MOHW_DOSU") else r for r in RULES]
+        with self.assertRaises(CalcNotSupported):
+            calculate(self.ci, standard)
+        # 다른 판에만 걸린 draft 줄은 이 판을 막지 않는다. 규칙표에 약관 줄이 없는 판의 기준 줄도 마찬가지(2차 검수 10)
+        other = [r.model_copy(update={"status": "draft"}) if r.rule_id.startswith("G5_") else r for r in RULES]
+        fsc = next(r for r in RULES if r.rule_id == "FSC_G5_MANAGED_BENEFIT")
+        other.append(fsc.model_copy(update={"rule_id": "FSC_G5_MANAGED_BENEFIT_V2699", "doc_ids": ["KB_5G_2699"], "status": "draft"}))
+        self.assertEqual(calculate(self.ci, other).amount_krw, 70000)
+
+
+if __name__ == "__main__":
+    unittest.main()

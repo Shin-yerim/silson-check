@@ -88,11 +88,24 @@ class RunAgentTest(unittest.TestCase):
         self.assertIn("약관 등록 중 오류", run.message)
         self.assertEqual(seen[-2:], ["registering", "failed"])
 
-    def test_without_teammate_functions(self):
-        """data/register.py가 아직 없으면 등록 단계에서 '준비 중'으로 끝난다."""
+    def test_draft_check_object(self):
+        """rules/draft.py의 DraftCheck 모양(passed·flagged·version_flags)도 받는다."""
+        from types import SimpleNamespace as NS
+        ok = NS(passed=True, flagged=[], version_flags=[])
+        held = NS(passed=False, flagged=[NS(rule_id="G4_FATIGUE_V2605", source_id="G4_FATIGUE", reason="text_changed", detail="")],
+                  version_flags=[])
+        only_version = NS(passed=False, flagged=[], version_flags=[NS(reason="article_added", detail="제4조의3")])
+        self.assertEqual(self.run_with(lambda d: ok)[0].stage, "ready")
+        self.assertEqual(self.run_with(lambda d: held)[0].failed_rules, ["G4_FATIGUE_V2605"])
+        r = self.run_with(lambda d: only_version)[0]
+        self.assertEqual((r.stage, r.failed_rules), ("amount_on_hold", ["ARTICLE_ADDED"]))
+
+    def test_real_register_refuses_existing_version(self):
+        """진짜 등록 함수(data/register.py)는 이미 있는 26.02판을 다시 등록하지 않는다(파일은 그대로).
+        검색 패키지(kiwipiepy)가 없는 환경이면 등록 기능을 불러오지 못해 '준비 중'으로 끝난다. 어느 쪽이든 failed."""
         run = run_agent(cert("26.02"), PDF_2602.read_bytes())
         self.assertEqual(run.stage, "failed")
-        self.assertIn("준비 중", run.message)
+        self.assertTrue(run.message)
 
     def test_auto_fetch_failure_suggests_upload(self):
         def offline(name, label):
@@ -150,7 +163,7 @@ class KbSiteTest(unittest.TestCase):
         from agent.fetch import fetch_policy_pdf
         kb = FakeKB()
         f = fetch_policy_pdf("KB손보 실손의료비보장보험(무배당)(26.02)", "26.02", client=kb)
-        self.assertEqual((f.source, f.product_code, f.sale_from, f.sale_to), ("kb_site", "25091", date(2026, 2, 1), date(2026, 4, 30)))
+        self.assertEqual((f.source, f.product_code, f.sale_from, f.sale_to), ("auto", "25091", date(2026, 2, 1), date(2026, 4, 30)))
         self.assertEqual(f.file, "data/raw/약관/KB_실손의료비보장보험_4세대_20260201_25091_비교.pdf")  # 같은 파일이라 다시 쓰지 않음
         detail = next(form for path, form in kb.calls if path == "/CG802030002.ec")
         self.assertEqual((detail["bojongNo"], detail["bojongSeq"]), ("25091", "1"))

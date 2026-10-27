@@ -30,12 +30,21 @@ from agent.fetch import FetchError, accept_uploaded_pdf, fetch_policy_pdf  # noq
 STEP_NAMES = {"fetching": "약관 가져오기", "registering": "약관 등록", "checking_rules": "계산 규칙 확인"}
 
 
+# 등록 함수(data/register.py)가 읽는 칸. 그 밖의 칸(insurer·pages·fetched_at)을 넘기면 '모르는 칸'으로 멈춘다.
+REGISTER_FIELDS = ("product_name", "version_label", "product_code", "sale_from", "sale_to", "source_url", "source")
+
+
 def _default_register(fetched):
     try:
-        from data.register import register_policy  # 데이터 담당
+        from data.register import RegisterError, register_policy  # 데이터 담당
     except ImportError as e:
         raise NotImplementedError("약관 등록 기능(data/register.py)이 아직 준비 중이에요") from e
-    return register_policy(fetched)
+    meta = {k: getattr(fetched, k) for k in REGISTER_FIELDS}
+    meta["file"] = str((ROOT / fetched.file).resolve())  # 저장소 기준 경로를 절대 경로로(실행 위치와 무관하게)
+    try:
+        return register_policy(meta)
+    except RegisterError as e:  # 이유 목록을 화면에 그대로 보인다
+        raise RuntimeError("; ".join(getattr(e, "problems", None) or [str(e)])) from e
 
 
 def _default_check(doc_id):
@@ -44,6 +53,19 @@ def _default_check(doc_id):
     except ImportError as e:
         raise NotImplementedError("계산 규칙 확인 기능(rules/draft.py)이 아직 준비 중이에요") from e
     return draft_rules(doc_id)
+
+
+def _failed_rules(result) -> list[str]:
+    """규칙 확인 결과 → 걸린 rule_id 목록. rules/draft.py의 DraftCheck(passed·flagged)와 단순 목록을 모두 받는다."""
+    if result is None:
+        return []
+    if hasattr(result, "passed"):
+        if result.passed:
+            return []
+        ids = [getattr(f, "rule_id", None) or getattr(f, "source_id", None) for f in getattr(result, "flagged", [])]
+        ids = [i for i in ids if i] or [str(f.reason).upper() for f in getattr(result, "version_flags", [])]  # 판 확인(조항 추가 등)
+        return ids or ["VERSION_CHECK"]
+    return list(result)
 
 
 def run_agent(certificate: Certificate, pdf=None, *, register: Callable | None = None, check_rules: Callable | None = None,
@@ -74,7 +96,7 @@ def run_agent(certificate: Certificate, pdf=None, *, register: Callable | None =
         doc_id = register(fetched)
         stage = "checking_rules"
         update(stage, doc_id=doc_id)
-        failed = list(check_rules(doc_id) or [])
+        failed = _failed_rules(check_rules(doc_id))
     except (FetchError, NotImplementedError) as e:
         return update("failed", message=str(e))
     except Exception as e:  # noqa: BLE001  화면이 멈추지 않게 어느 단계에서 멈췄는지 남긴다

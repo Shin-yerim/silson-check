@@ -953,7 +953,7 @@ class RunSummary(Record):
 # 7-1. 약관 자동 수집 에이전트 (화면·연결 → 데이터 → 규칙, v0.6)
 # ---------------------------------------------------------------------------
 
-FetchSource = Literal["kb_site", "upload"]
+FetchSource = Literal["auto", "upload"]
 AgentStage = Literal["fetching", "registering", "checking_rules", "ready", "amount_on_hold", "failed"]
 AGENT_STAGE_LABELS = {
     "fetching": "약관 찾는 중",
@@ -978,7 +978,7 @@ class FetchedPolicy(Record):
     sale_to: date | None = None
     file: str = Field(description="저장소 안 경로. data/raw/약관/ 아래")
     pages: int = Field(ge=1)
-    source: FetchSource = Field(description="kb_site = 상품공시실에서 자동 수집, upload = 사용자가 올림")
+    source: FetchSource = Field(description="auto = 상품공시실에서 자동 수집, upload = 사용자가 올림")
     source_url: str | None = None
     fetched_at: datetime
 

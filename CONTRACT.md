@@ -137,7 +137,7 @@ silson-check/
   |---|---|---|---|---|
   | 가져오기 | `fetch_policy_pdf(product_name, version_label)` · `accept_uploaded_pdf(file, certificate)` (`agent/fetch.py`) | 상품명·판 / 사용자가 올린 PDF | `FetchedPolicy` | 화면·연결 |
   | 읽기·등록 | `register_policy(fetched)` (`data/register.py`) | `FetchedPolicy` | 새 문서 id (예: `KB_4G_2510`). 문서·판 목록과 조각에 더함, `supported=true` | 데이터·증권 |
-  | 규칙 자동 확인 | `draft_rules(doc_id)` (`rules/draft.py`) | 문서 id | 걸린 rule_id 목록(비면 통과). 통과하면 그 판 규칙 줄을 `rule_table.csv`에 더함 | 규칙·계산 |
+  | 규칙 자동 확인 | `draft_rules(doc_id)` (`rules/draft.py`) | 문서 id | `DraftCheck`(`passed`·`flagged`·`version_flags`). 통과하면 그 판 규칙 줄을 `rule_table.csv`에 `verified`·`checked_by=자동확인`으로 더함 | 규칙·계산 |
 
   - 자동 확인: 같은 세대 기존 판 규칙 줄마다 인용 문장이 새 PDF에 글자 그대로 있고 숫자가 같은지 봐요. 모두 통과하면 `ready`(금액까지), 하나라도 걸리면 `amount_on_hold`예요. 걸린 판의 규칙 줄은 `rule_table.csv`에 넣지 않고 따로 둬서(예: `rules/drafts/KB_4G_2510.csv`), 계산은 규칙 줄이 없을 때처럼 `NCALC_OUT_OF_CALC_RANGE`로 답하고 근거·주의점은 그대로 나와요. 새 사유 코드는 만들지 않아요.
   - 금액은 여전히 규칙표와 계산 코드로만 나와요. LLM은 규칙 숫자를 만들지 않아요.
@@ -694,7 +694,7 @@ LLM 출력 모양은 두 가지예요.
 | `product_code` | str | | 표지 보종 코드 |
 | `sale_from` · `sale_to` | date | | 판매 기간. 공시 목록에서 알 때만(표지에는 없음) |
 | `file` · `pages` | str · int | ✔ | `data/raw/약관/` 아래 경로와 쪽 수 |
-| `source` | `kb_site` / `upload` | ✔ | 상품공시실 자동 수집 / 사용자가 올림 |
+| `source` | `auto` / `upload` | ✔ | 상품공시실 자동 수집 / 사용자가 올림 |
 | `source_url` · `fetched_at` | str · datetime | `fetched_at` ✔ | 출처와 가져온 때 |
 
 `AgentRun`은 에이전트 진행 상황 한 건이에요. 화면이 `stage`를 보여 줘요(8장 `AgentStage`).

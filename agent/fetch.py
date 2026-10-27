@@ -232,7 +232,7 @@ def fetch_policy_pdf(product_name: str, version_label: str, raw_dir: Path = RAW_
     saved = _store(data, version_label, cover["product_code"] or hit["product_code"], raw_dir)
     return FetchedPolicy(product_name=cover["product_name"], version_label=version_label,
                          product_code=cover["product_code"] or hit["product_code"], sale_from=detail["sale_from"],
-                         sale_to=detail["sale_to"], file=_relative(saved), pages=cover["pages"], source="kb_site",
+                         sale_to=detail["sale_to"], file=_relative(saved), pages=cover["pages"], source="auto",
                          source_url=KB_BASE + path, fetched_at=now or datetime.now())
 
 

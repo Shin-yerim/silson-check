@@ -278,13 +278,29 @@ def _bigrams(s: str) -> set[str]:
     return {s[i:i + 2] for i in range(len(s) - 1)}
 
 
-def pick_chunk(c, quote: str | None):
-    """인용이 가리키는 조각 하나. 검색 조각 id → 조항 이름 → 인용 문장이 든 조각 → 그 쪽 첫 조각."""
+def _has_quote(ch, quote: str | None) -> bool:
+    q = _norm(quote or "")[:30]
+    return bool(q) and q in _norm(ch.text)
+
+
+def pick_chunk(c, quote: str | None, terms: list[str] = ()):
+    """인용이 가리키는 조각 하나.
+
+    1) 계산 근거 인용 문장이 든 조각 2) 검색 조각 id(그 조각에 답변 숫자가 하나도 없으면 같은 쪽에서 숫자가 가장 많이 든 조각)
+    3) 조항 이름 4) 그 쪽 첫 조각. 답변 흐름은 같은 쪽 인용을 하나로 합치면서 검색 조각을 남겨서, 공제 기준 표 대신
+    같은 쪽의 다른 조각이 근거로 붙을 수 있다(예: Q01 5세대 p.97)."""
     found = demo_answer.chunks_for(c.doc_id, c.page_pdf, c.page_pdf_end)
+    if not found:
+        return None
+    hit = next((ch for ch in found if _has_quote(ch, quote)), None)
+    if hit:
+        return hit
+    hits = lambda ch: sum(1 for x in terms if _norm(x) in _norm(ch.text))  # noqa: E731
     if c.chunk_id:
         hit = next((ch for ch in found if ch.chunk_id == c.chunk_id), None)
         if hit:
-            return hit
+            best = max(found, key=hits)
+            return hit if hits(hit) or not hits(best) else best
     if c.article:
         key = _norm(c.article)
         same = lambda a: a == key or re.match(re.escape(key) + r"(?!\d)", a) or re.match(re.escape(a) + r"(?!\d)", key)  # noqa: E731  Q1 ≠ Q10
@@ -292,12 +308,8 @@ def pick_chunk(c, quote: str | None):
             or next((ch for ch in found if ch.article and same(_norm(ch.article))), None)
         if hit:
             return hit
-    if quote:
-        q = _norm(quote)[:30]
-        hit = next((ch for ch in found if q and q in _norm(ch.text)), None)
-        if hit:
-            return hit
-    return found[0] if found else None
+    best = max(found, key=hits)
+    return best if hits(best) else found[0]
 
 
 def focus_terms(answer_text: str) -> list[str]:
@@ -373,20 +385,27 @@ def key_sentences(text: str, answer_text: str, quote: str | None) -> str:
     return _clip(" ".join(p for _, p in sorted(picked)), terms)
 
 
-def show_citation(c, answer_text: str, key: str) -> None:
-    """근거 하나: 제목 한 줄 + 핵심 한두 문장. 조각 전체는 체크했을 때만."""
+def show_citation(c, answer_text: str, key: str, calc_quotes: list[str] = ()) -> None:
+    """근거 하나: 제목 한 줄 + 핵심 한두 문장. 조각 전체는 체크했을 때만.
+
+    calc_quotes: 계산 근거(CalcResult.evidence) 중 같은 문서·쪽의 인용 문장. 인용이 없는 검색 조각 인용이어도
+    계산에 쓴 기준 문장(예: '5만원과 보장대상 의료비의 50% 중 큰 금액')을 먼저 보여 주려고 넘긴다."""
     doc = demo_answer.documents().get(c.doc_id)
     title = doc.title if doc else c.doc_id
     where = f"인쇄 {c.page_printed}쪽" if c.page_printed else ("" if doc and doc.pages is None else f"PDF {c.page_pdf}쪽")
     head = " · ".join(x for x in (title, where, c.article or "") if x)
     with st.expander(f"근거: {head}"):
-        ch = pick_chunk(c, c.quote)
+        found = demo_answer.chunks_for(c.doc_id, c.page_pdf, c.page_pdf_end)
+        quote = c.quote or next((q for q in calc_quotes if any(_has_quote(ch, q) for ch in found)), None)
+        ch = pick_chunk(c, quote, focus_terms(answer_text))
         if ch is None:
-            if c.quote:
-                st.markdown(f"> {c.quote}")
+            if quote:
+                st.markdown(f"> {quote}")
             st.caption("이 문서의 원문 조각은 아직 없어요.")
             return
-        st.markdown(f"> {key_sentences(ch.text, answer_text, c.quote)}")
+        if ch.article and ch.article != c.article:  # 같은 쪽의 다른 조각(예: 공제금액 표)을 보여 줄 때 어느 칸인지
+            st.caption(ch.article)
+        st.markdown(f"> {key_sentences(ch.text, answer_text, quote if _has_quote(ch, quote) else None)}")
         if st.checkbox("원문 전체 보기", key=f"full_{key}"):
             st.text(ch.text)
 
@@ -407,7 +426,9 @@ def show_answer(a) -> None:
             st.markdown(f"**{LAYER_ICON[layer.layer]} {ANSWER_LAYER_LABELS[layer.layer].split(':')[0][2:]}**")
             st.write(SCOPE_RE.sub("", layer.text).strip() if layer.layer == "unknown" else layer.text)
             for i, c in enumerate(layer.citations):
-                show_citation(c, layer.text, key=f"{layer.layer}_{i}")
+                quotes = [e.quote for e in (a.calc.evidence if a.calc else []) if e.quote and e.doc_id == c.doc_id
+                          and e.page_pdf <= (c.page_pdf_end or c.page_pdf) and (e.page_pdf_end or e.page_pdf) >= c.page_pdf]
+                show_citation(c, layer.text, key=f"{layer.layer}_{i}", calc_quotes=quotes)
     scope = getattr(a, "search_scope", None)
     if scope and scope.doc_ids_searched:  # CONTRACT 2.x: '확인 불가'의 범위는 남기되, 문서 id 대신 제목으로 접어 둔다
         with st.expander(f"찾아본 자료 {len(scope.doc_ids_searched)}개"):

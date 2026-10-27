@@ -341,6 +341,12 @@ def calculate(calc_input: CalcInput, rules: list[RuleRow]) -> CalcResult:
     - RuleTableError: 규칙표가 모호함. 규칙표를 고쳐야 한다.
     """
     ci, v = calc_input, calc_input.visit
+    # 원문 대조 전(draft) 줄이 하나라도 걸린 판은 금액을 내지 않는다(10/27 새 판 자동 등록 약속).
+    # 보통은 판 목록의 supported=false가 판 고르기에서 먼저 막고, 이것은 판을 먼저 supported=true로 바꿨을 때를 막는다.
+    if ci.doc_id is not None:
+        pending = [r.rule_id for r in rules if r.status == "draft" and ci.doc_id in r.doc_ids]
+        if pending:
+            raise CalcNotSupported(f"{ci.doc_id} 규칙표가 원문 대조 전이라(draft {len(pending)}줄) 금액을 계산하지 않아요")
     items = v.all_items()
     mixed = len({_item_key(it) for it in items}) > 1
     # 묶음으로 나누기 전에 진료 전체에 걸리는 조건(입원·판 모름·통원 모름·치료 모름)은 한 번만 본다.

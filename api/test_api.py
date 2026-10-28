@@ -60,6 +60,9 @@ class ServiceTest(unittest.TestCase):
             self.assertEqual(out["amount_krw"], GOLD[gid].expected.amount_krw, gid)
             self.assertFalse(out["used_llm"])
             self.assertEqual(out["layers"][0]["layer"], "policy_amount")
+        b = service.answer(GOLD["Q03"].input, use_llm=False)["breakdown"]  # 60만 - 공제 30만 → 한도 20만
+        self.assertEqual((b["cost_krw"], b["deductible_krw"], b["cap_cut_krw"], b["amount_krw"]), (600000, 300000, 100000, 200000))
+        self.assertIsNone(service.answer(GOLD["Q04"].input, use_llm=False)["breakdown"])  # 같은 날 여러 치료
         first = service.answer(GOLD["Q02"].input, use_llm=False)["layers"][0]["citations"][0]
         self.assertIn("5만원", first["snippet"])  # 근거 요약이 공제 기준 문장
 
@@ -87,6 +90,28 @@ class ServiceTest(unittest.TestCase):
         self.assertTrue(out["notice"])
         self.assertEqual(out["amount_krw"], 150000)  # 이미 계산된 답은 그대로(보류는 계산이 막힌 경우에만 문구를 바꿈)
         self.assertTrue(blocked["held"])
+
+    def test_form_certificate(self):
+        g5 = service.form_certificate("KB손보 실손의료비보장보험(무배당)(26.07)")
+        caps = {c["code"]: (c["outpatient_cap_krw"], c["outpatient_cap_basis"]) for c in g5["certificate"]["coverages"]}
+        self.assertEqual(g5["version"]["pick"]["doc_id"], "KB_5G_2607")
+        self.assertEqual(set(caps), set(g5["default_coverages"]))
+        self.assertEqual(caps["nonsevere_disease_nonbenefit"], (200000, "per_day"))
+        g4 = service.form_certificate("KB손보 실손의료비보장보험(무배당)(26.02)", coverages=["three_nonbenefit"], cap_krw=300000)
+        self.assertEqual([(c["code"], c["outpatient_cap_krw"]) for c in g4["certificate"]["coverages"]], [("three_nonbenefit", None)])
+        self.assertIsNone(service.form_certificate()["certificate"])
+        new = service.form_certificate(NEW)
+        self.assertEqual(new["version"]["fetch_label"], NEW_LABEL)
+        read = Certificate(insurer="KB손해보험", product_name=None, source="upload", masked=True)
+        merged = service.form_certificate("KB손보 실손의료비보장보험(무배당)(26.02)", read=read)
+        self.assertEqual(merged["version"]["pick"]["doc_id"], "KB_4G_2602")
+
+    def test_item_billing_filled_only_when_asked(self):
+        from schemas import VisitItem
+        ui = GOLD["Q07"].input
+        ui = ui.model_copy(update={"visit": ui.visit.model_copy(update={"items": [VisitItem(treatment="injection", cost_krw=30000)]})})
+        self.assertEqual(service.fill_item_billing(ui).visit.items[0].billing_category, "nonbenefit")
+        self.assertIsNone(ui.visit.items[0].billing_category)
 
     def test_hints(self):
         h = service.hints(treatment="eswt", visit_date=date(2026, 9, 1))

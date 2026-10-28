@@ -44,6 +44,16 @@ def _bad(e: Exception) -> HTTPException:
 class AnswerRequest(BaseModel):
     input: UserInput
     use_llm: bool = True
+    auto_item_billing: bool = False  # 화면 양식이면 True(같은 날 치료 줄의 빈 영수증 칸을 치료로 채움)
+
+
+class CertificateForm(BaseModel):
+    product_name: str | None = None
+    insurer: str | None = None
+    contract_date: date | None = None
+    coverages: list[str] | None = None  # None = 그 판의 담보 전체
+    cap_krw: int | None = None          # None = 기본 20만 원
+    read: Certificate | None = None     # 올린 증권에서 읽은 값(POST /api/certificate 결과)
 
 
 class HintRequest(BaseModel):
@@ -85,6 +95,15 @@ async def certificate(file: UploadFile = File(...)) -> dict:
         raise _bad(e) from e
 
 
+@app.post("/api/certificate/form")
+def certificate_form(form: CertificateForm) -> dict:
+    """화면 양식(상품명·가입일·담보·한도, 또는 올린 증권 값) → Certificate + 판 고르기 결과."""
+    try:
+        return service.form_certificate(form.product_name, form.insurer, form.contract_date, form.coverages, form.cap_krw, form.read)
+    except (ValueError, ValidationError) as e:
+        raise _bad(e) from e
+
+
 @app.post("/api/version")
 def version(cert: Certificate) -> dict:
     """증권으로 판 고르기. 목록에 없는 판이면 fetch_label에 가져올 판 이름."""
@@ -101,7 +120,7 @@ def hints(req: HintRequest) -> dict:
 def answer(req: AnswerRequest) -> dict:
     """3층 답변. 질문·질환명은 서버에서도 개인정보를 가린 뒤 넘겨요."""
     try:
-        return service.answer(req.input, req.use_llm)
+        return service.answer(req.input, req.use_llm, req.auto_item_billing)
     except Exception as e:  # noqa: BLE001  화면이 멈추지 않게 이유를 돌려준다
         raise HTTPException(status_code=500, detail=f"답변을 만들다 오류가 났어요: {type(e).__name__}: {e}") from e
 

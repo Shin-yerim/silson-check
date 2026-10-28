@@ -30,7 +30,7 @@ from data.versions import GEN4_START, _same_line, select_version, version_label 
 from rules.calc import MANAGED_DOSU_GROUP, CalcNotSupported, RuleTableError  # noqa: E402
 from agent.run import run_agent  # noqa: E402
 from app.core import (  # noqa: E402  화면 공용 로직(API 서버 api/main.py와 같이 씀)
-    FINAL_CONFIG, GOLD, HELD_LAYER_TEXT, HELD_STATUS, SCOPE_RE, billing_default, citation_quotes, citation_view, doc_state,
+    FINAL_CONFIG, GOLD, HELD_LAYER_TEXT, form_coverages, HELD_STATUS, SCOPE_RE, billing_default, citation_quotes, citation_view, doc_state,
     fatigue_signal, get_answer, new_version_label, real_answer, reload_data, version_notice,
 )
 
@@ -104,13 +104,7 @@ def certificate_form() -> Certificate | None:
         return read.to_certificate(insurer=insurer.strip() or "KB손해보험", product_name=product or None, contract_date=contract)
     if not product and contract is None:
         return None
-    is_g5 = v is not None and v.generation == 5
-    items = []
-    for c in covs:
-        three = c in ("three_nonbenefit", "severe_three_nonbenefit")
-        basis = "per_day" if (is_g5 and c.startswith("nonsevere") and c != "nonsevere_mri") else "per_visit"
-        items.append(CoverageItem(code=c, outpatient_cap_krw=None if three or c == "nonsevere_mri" else cap,
-                                  outpatient_cap_basis=None if three or c == "nonsevere_mri" else basis))
+    items = form_coverages(covs, cap, v.generation if v else None)  # 담보별 한도 규칙은 app/core.py(API와 같이 씀)
     return Certificate(insurer=insurer.strip() or "KB손해보험", product_name=product or None, contract_date=contract,
                        coverages=items, source="form", masked=True)
 

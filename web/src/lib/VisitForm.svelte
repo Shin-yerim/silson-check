@@ -21,7 +21,6 @@
   let diseaseText = $state('');
   let severity = $state('non_severe');
   let facility = $state(null);
-  let costKnown = $state(true);
   let cost = $state(null);
   let billingManual = $state(null);
   let billingOverride = $state(false);
@@ -65,7 +64,7 @@
       case 'ASK_BODY_PART': return parts.length === 0;
       case 'ASK_DISEASE': return !disease && !diseaseText.trim();
       case 'ASK_FACILITY_TYPE': return !facility;
-      case 'ASK_COST': return !costKnown || totalOnly || !(Number(cost) > 0);
+      case 'ASK_COST': return totalOnly || !(Number(cost) > 0);
       case 'ASK_BILLING_CATEGORY': return !billing;
       case 'ASK_HISTORY': return histMode !== 'yes' || !histRows.some((r) => r.date);
       default: return true; // 중증 여부처럼 기본값이 있는 칸은 확인할 때까지 표시
@@ -88,7 +87,6 @@
   // 쓰기형 되묻기: 그 칸을 열어 화면 가운데로 데려가고 커서를 둔다.
   export function focusField(code) {
     if (code === 'ASK_COST') {
-      costKnown = true;
       totalOnly = false;
     }
     if (code === 'ASK_HISTORY') histMode = 'yes';
@@ -133,7 +131,7 @@
       disease_text: diseaseText.trim() || null,
       severity: generation === 4 ? null : severity,
       facility_type: facility,
-      cost_krw: costKnown && !totalOnly && toInt(cost) > 0 ? toInt(cost) : null,
+      cost_krw: !totalOnly && toInt(cost) > 0 ? toInt(cost) : null, // 비우면 모름(진료비 되묻기)
       billing_category: billing,
       items: extra,
     };
@@ -222,10 +220,9 @@
   </fieldset>
 
   <div class="cost">
-    <label class="check"><input type="checkbox" bind:checked={costKnown} /> 진료비를 알아요</label>
     <label class="field" data-ask="ASK_COST" class:need={missing('ASK_COST')}>
-      <span>본인이 낸 진료비(원) · 같은 날 다른 치료도 받았으면 이 치료 금액만</span>
-      <input type="number" min="0" step="1000" bind:value={cost} disabled={!costKnown || totalOnly} />
+      <span>진료비(원)</span>
+      <input type="number" min="0" step="1000" bind:value={cost} disabled={totalOnly} placeholder="병원에서 안내받은 예상 금액도 괜찮아요" />
     </label>
   </div>
 

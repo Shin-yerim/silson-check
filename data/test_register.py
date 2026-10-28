@@ -11,6 +11,7 @@ import shutil
 import sys
 import tempfile
 import unittest
+from datetime import date, datetime
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -21,11 +22,17 @@ for p in (ROOT, ROOT / "data"):
 from chunk_policy import POLICY_DIR, RANGES_CSV, load_policy_docs  # noqa: E402
 from policy_layout import read_layout  # noqa: E402
 from register import Paths, RegisterError, _write_json, plan, register_policy, write  # noqa: E402
-from schemas import Chunk, read_jsonl, write_jsonl  # noqa: E402
+from schemas import Chunk, FetchedPolicy, read_jsonl, write_jsonl  # noqa: E402
 
 PROCESSED = ROOT / "data/processed"
 DOC_ID = "KB_4G_2602"
 PDF = POLICY_DIR / "KB_실손의료비보장보험_4세대_20260201_25091_비교.pdf"
+
+
+def _fetched(file: str, layout, source: str = "auto", **kw) -> FetchedPolicy:
+    """에이전트(agent/fetch.py)가 넘기는 모양 그대로의 가져온 약관 정보."""
+    return FetchedPolicy(product_name=layout.product_name, version_label=layout.version_label, product_code=layout.product_code,
+                         file=file, pages=146, source=source, fetched_at=datetime(2026, 10, 28, 14, 5), **kw)
 
 
 def _csv_rows(path: Path) -> list[dict]:
@@ -55,7 +62,10 @@ class ReRegisterTest(unittest.TestCase):
         cls.orig_chunks = read_jsonl(PROCESSED / "chunks.jsonl", Chunk)
         cls.layout = read_layout(PDF)
         cls.meta = {"sale_from": cls.orig_ver["sale_from"], "sale_to": cls.orig_ver["sale_to"], "product_code": "25091"}
-        cls.doc_id = register_policy({"file": str(PDF), "source": "auto", **cls.meta}, cls.paths, layout=cls.layout)
+        # 에이전트가 넘기는 FetchedPolicy를 그대로 넘긴다(칸을 골라내거나 경로를 바꾸지 않고)
+        cls.fetched = _fetched(str(PDF), cls.layout, sale_from=date.fromisoformat(cls.meta["sale_from"]),
+                               sale_to=date.fromisoformat(cls.meta["sale_to"]))
+        cls.doc_id = register_policy(cls.fetched, cls.paths, layout=cls.layout)
 
     @classmethod
     def tearDownClass(cls):
@@ -75,7 +85,8 @@ class ReRegisterTest(unittest.TestCase):
     def test_document_entry(self):
         """문서 목록 줄은 원래 줄에 자동 등록 메모만 더해진다."""
         doc = next(d for d in json.loads(self.paths.documents.read_text(encoding="utf-8")) if d["doc_id"] == DOC_ID)
-        self.assertIn("출처: 자동 수집", doc.pop("note"))
+        note = doc.pop("note")
+        self.assertIn("출처: 자동 수집, 가져온 때 2026-10-28 14:05", note)
         self.assertEqual(doc, self.orig_doc)
 
     def test_version_entry_is_supported(self):
@@ -106,6 +117,10 @@ class ReRegisterTest(unittest.TestCase):
         self.assertTrue(any("표지의 '26.02'와 달라요" in p for p in reg.problems))
         with self.assertRaises(RegisterError):
             write(reg, self.paths)
+        reg = plan(PDF, {"insurer": "삼성화재"}, self.paths, layout=self.layout, replace=True)
+        self.assertTrue(any("보험사 '삼성화재'는 지원하지 않아요" in p for p in reg.problems))
+        reg = plan(PDF, {"pages": 140}, self.paths, layout=self.layout, replace=True)  # 다른 파일이 저장된 경우
+        self.assertTrue(any("쪽수 140가 PDF 쪽수 146와 달라요" in p for p in reg.problems))
         reg = plan(PDF, {"sale_form": "2026-02-01"}, self.paths, layout=self.layout, replace=True)  # 칸 이름 오타
         self.assertTrue(any("모르는 메타데이터 칸" in p for p in reg.problems))
         with self.assertRaises(RegisterError) as e:
@@ -123,7 +138,8 @@ class UploadTest(unittest.TestCase):
             up = tmp / "uploads" / "내 약관.pdf"
             up.parent.mkdir()
             shutil.copy(PDF, up)
-            doc_id = register_policy({"file": str(up), "source": "upload"}, paths, layout=read_layout(up))
+            # FetchedPolicy.file은 저장소 기준 상대 경로다. 실행 위치와 상관없이 저장소 맨 위(paths.root)에서 찾는다
+            doc_id = register_policy(_fetched("uploads/내 약관.pdf", read_layout(up), source="upload"), paths)
             self.assertEqual(doc_id, DOC_ID)
             saved = paths.policy_dir / "KB_실손의료비보장보험_4세대_20260201_25091_자동등록.pdf"
             self.assertEqual(saved.read_bytes(), PDF.read_bytes())

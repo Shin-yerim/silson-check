@@ -81,7 +81,7 @@ python schemas.py --codebook               # 코드표
 python schemas.py --json-schema AnswerDraft  # LLM 구조화 출력 스키마 (ExtractedInput·ExtractedNumbers도 같은 방법)
 python schemas.py --sync-contract           # 코드표·규칙표 예시를 바꿨을 때 CONTRACT.md 다시 채우기
 python eval/gold/build_gold_team_v0.py      # 팀 정답 다시 만들기(검증 포함)
-python -m unittest rules.test_calc data.test_versions data.test_certificate data.test_aliases retrieval.test_pipeline retrieval.test_search agent.test_agent
+python -m unittest rules.test_calc data.test_versions data.test_certificate data.test_aliases retrieval.test_pipeline retrieval.test_search agent.test_agent rules.test_draft
 streamlit run app/app.py                    # 화면 (검색·LLM 답변은 .env의 OPENAI_API_KEY 필요)
 gh pr view <번호>                           # 지난 작업의 이유와 확인 방법
 ```

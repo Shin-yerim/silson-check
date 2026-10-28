@@ -334,6 +334,105 @@ class Gen5Test(unittest.TestCase):
         self.assertFalse(result.passed)
 
 
+class PdfPageTest(unittest.TestCase):
+    """쪽 불분명 줄의 쪽을 PDF 쪽 글로 정하기(10/28 26.05판 리허설: 글은 같고 쪽 경계만 옮겨져 10줄이 걸림).
+    조각 쪽 차이가 갈려도 PDF 쪽에서 찾은 곳이 조각에서 찾은 곳과 하나하나 맞으면 그 쪽을 쓰고, 못 정하면 그대로 건다."""
+    OLD, NEW = "KB_5G_2607", "KB_5G_2699"
+
+    @staticmethod
+    def chunk(doc_id, n, text, start, end=None):
+        return Chunk(chunk_id=f"{doc_id}-p{start:03d}-{n:02d}", doc_id=doc_id, text=text, layer="policy", generation=5,
+                     version_label="26.07", section="특별약관2(비중증 비급여 실손의료비)", page_pdf=start, page_pdf_end=end)
+
+    @staticmethod
+    def rule(rule_id, **evidence):
+        r = ORIG[rule_id]
+        return r.model_copy(update={"evidence": r.evidence.model_copy(update=evidence)})
+
+    @staticmethod
+    def pages(texts):
+        """{(doc_id, 쪽): 글} → page_text 함수. 없는 쪽은 빈 쪽."""
+        return lambda doc_id, page: D.norm(texts.get((doc_id, page), "빈 쪽"))
+
+    def test_page_break_moved(self):
+        """옛 판 p.103 한 쪽이던 조각이 새 판 p.101~102에 걸침(쪽 차이 -2·-1). PDF 쪽 글로 보면 인용은 p.102에 있다."""
+        r = ORIG["G5_NSI_EXCL_FATIGUE"]
+        text = "1. " + r.evidence.quote + " 가. 단순한 피로"
+        old, new = [self.chunk(self.OLD, 1, text, 103)], [self.chunk(self.NEW, 1, text, 101, 102)]
+        self.assertEqual(D.locate(r, old, new, -1).reason, "page_unclear")
+        loc = D.locate(r, old, new, -1, self.pages({(self.OLD, 103): text, (self.NEW, 101): "앞 조항", (self.NEW, 102): text}))
+        self.assertEqual((loc.passed, loc.page), (True, 102), loc)
+        self.assertIn("PDF 쪽 글", loc.detail)
+
+    def dup_on_same_page(self, article):
+        """같은 쪽(옛 p.100)에 같은 문장이 보상 조항 단서와 면책 15호로 두 번. 새 판에서는 p.98·p.99로 갈린다(실제 26.05 주사 줄)."""
+        r = self.rule("G5_NSI_EXCL_INJ", article=article)
+        q = r.evidence.quote
+        a, b = f"치료목적으로 보아 보상합니다(다만, {q}은 제외)", f"15. {q}"
+        old = [self.chunk(self.OLD, 1, a, 100), self.chunk(self.OLD, 2, b, 100)]
+        new = [self.chunk(self.NEW, 1, a, 98, 99), self.chunk(self.NEW, 2, b, 99)]
+        texts = {(self.OLD, 100): a + " " + b, (self.NEW, 98): a, (self.NEW, 99): b}
+        return D.locate(r, old, new, -1, self.pages(texts))
+
+    def test_same_sentence_twice_on_page_picked_by_item_number(self):
+        loc = self.dup_on_same_page("특별약관2 제4조 (1)상해비급여 15호")
+        self.assertEqual((loc.passed, loc.page), (True, 99), loc)
+
+    def test_same_sentence_twice_on_page_without_item_number(self):
+        """조항에 호 번호가 없으면 둘 중 어느 것인지 몰라 그대로 건다(아무 쪽이나 고르지 않는다)."""
+        loc = self.dup_on_same_page("특별약관2 제4조")
+        self.assertEqual((loc.passed, loc.reason), (False, "page_unclear"), loc)
+
+    def two_places(self, page, new_texts):
+        """같은 문장이 옛 판 p.10·p.12에, 새 판 조각은 p.9~10·p.11에(쪽 차이 -1·0). 근거 쪽 page인 줄을 new_texts 쪽 글로
+        찾는다(Q 자리에 그 문장)."""
+        r = self.rule("G5_NSI_EXCL_FATIGUE", page_pdf=page)
+        text = "1. " + r.evidence.quote
+        old = [self.chunk(self.OLD, 1, text, 10), self.chunk(self.OLD, 1, text, 12)]
+        new = [self.chunk(self.NEW, 1, text, 9, 10), self.chunk(self.NEW, 1, text, 11)]
+        texts = {(self.OLD, 10): text, (self.OLD, 12): text, **{(self.NEW, p): t.replace("Q", text) for p, t in new_texts.items()}}
+        return D.locate(r, old, new, -1, self.pages(texts))
+
+    def test_pdf_with_extra_occurrence_is_not_trusted(self):
+        """PDF 쪽 글에 조각에는 없는 같은 문장이 하나 더 있으면(머리글 등) 차례로 짝지은 쪽이 밀린다 → 믿지 않는다.
+        믿으면 p.12 줄이 p.10으로 간다(맞는 쪽은 p.11)."""
+        loc = self.two_places(12, {9: "머리글 Q", 10: "Q", 11: "Q"})
+        self.assertEqual((loc.passed, loc.reason), (False, "page_unclear"), loc)
+
+    def test_pdf_outside_chunk_pages_is_not_trusted(self):
+        """PDF에서 찾은 쪽이 짝지은 조각의 쪽 범위 밖이면(다른 판 PDF를 가리킨 문서 목록 등) 믿지 않는다.
+        믿으면 p.10 줄이 조각(p.9~10) 밖인 p.11로 간다."""
+        loc = self.two_places(10, {11: "Q Q"})
+        self.assertEqual((loc.passed, loc.reason), (False, "page_unclear"), loc)
+
+    def test_real_pdf_page_text(self):
+        """조각을 만들 때와 같은 쪽 읽기(2단·표 칸)여야 인용이 잡힌다. pdfplumber extract_text로는 통원 한도 문장을 못 찾았다."""
+        pages = D.PdfPages(DOCUMENTS)
+        self.addCleanup(pages.close)
+        cap = D.norm(ORIG["G5_SI_OUT_CAP_VISIT"].evidence.quote)
+        self.assertIn(cap, pages(self.OLD, 92))
+        self.assertNotIn(cap, pages(self.OLD, 91))
+        self.assertIsNone(pages("KB_5G_9999", 92))
+        self.assertIsNone(pages(self.OLD, 9999))
+
+    def test_make_drafts_reads_pdf_for_unclear_rows(self):
+        """복사 판에서 피로 면책 조각(p.103)만 p.102~103으로 넓힘 → 조각 쪽으로는 못 정하고, 복사 판 PDF(= 26.07 PDF)로 p.103."""
+        def widen(c):
+            return c.model_copy(update={"page_pdf": 102, "page_pdf_end": 103}) if c.chunk_id.endswith("-p103-01") else c
+        versions, documents, chunks = fake_new(self.OLD, self.NEW, widen)
+        fatigue = ("G5_NSI_EXCL_FATIGUE", "G5_NSD_EXCL_FATIGUE", "G5_NSMRI_EXCL_FATIGUE")
+        _, ds = D.make_drafts(self.NEW, RULES, versions, chunks, documents, self.OLD)
+        self.assertEqual({by_source(ds)[s].reason for s in fatigue}, {"page_unclear"})
+        pages = D.PdfPages(documents)
+        self.addCleanup(pages.close)
+        src, ds = D.make_drafts(self.NEW, RULES, versions, chunks, documents, self.OLD, page_text=pages)
+        self.assertTrue(D.check_result(self.NEW, src, ds).passed, D.check_result(self.NEW, src, ds).summary())
+        for s in fatigue:
+            d = by_source(ds)[s]
+            self.assertEqual((d.row.evidence.page_pdf, d.row.evidence.quote), (103, ORIG[s].evidence.quote), s)
+            self.assertIn("PDF 쪽 글", d.row.note, s)
+
+
 class DraftRulesFilesTest(unittest.TestCase):
     """draft_rules()가 쓰는 파일: 통과면 규칙표, 걸리면 rules/drafts/. 임시 폴더에 저장소 파일을 복사해 돌린다."""
 
@@ -360,6 +459,17 @@ class DraftRulesFilesTest(unittest.TestCase):
         # 복사 판의 문서 목록은 옛 판 PDF를 가리키므로(보종 25091·26.02 ≠ 99999·26.99) 표지 대조는 따로 시험한다
         kw.setdefault("check_cover", False)
         return D.draft_rules(new, source_doc_id="KB_4G_2602", **self.paths, **kw)
+
+    def test_unclear_page_read_from_pdf(self):
+        """버튼 흐름(draft_rules 기본값)은 조각 쪽으로 못 정한 줄을 PDF 쪽 글로 정한다. p.79 표가 p.78~79 조각으로 묶여도
+        복사 판 PDF(= 26.02 PDF)에서 인용은 p.79라 모두 통과. read_pages=False면 지금처럼 걸린다."""
+        def merge(c):
+            return c.model_copy(update={"page_pdf": 78, "page_pdf_end": 79}) if c.chunk_id.endswith("-p079-02") else c
+        new = self.setup_new(merge)
+        held = self.run_draft(new, write=False, read_pages=False)
+        self.assertIn("G4_3NB_MSK_DED_FIXED_V2699", {f.rule_id for f in held.flagged})
+        result = self.run_draft(new, write=False)
+        self.assertTrue(result.passed, result.summary())
 
     def test_version_flag_holds_rows_until_note_is_deleted(self):
         """줄은 모두 통과했는데 새 조항이 더해짐 → 규칙표에 넣지 않고 drafts + _판확인.txt. 파일을 지워야 accept."""

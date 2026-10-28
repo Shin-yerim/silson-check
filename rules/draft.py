@@ -22,6 +22,8 @@
 같은 문장이 담보·특약마다 되풀이되는 표(예: 3대비급여 <표1>의 도수·주사·MRI 줄)가 있어서, 한 곳만 숫자가 바뀌거나
 다른 특약의 같은 문장에 붙는 것을 막으려는 것이다. 글·숫자·나온 횟수·약관 이름이 같고, 근거 쪽 근처의 쪽 간격이 같고,
 **그 줄의 조각 전체 글이 옛 판과 같아야** 통과한다(인용 밖에서 '다만, … 보상하지 않습니다'가 더해진 것도 걸리게, 10/27 결정).
+쪽 간격이 곳마다 달라 조각 쪽으로 새 쪽을 못 정하면(글은 같고 쪽 경계만 옮겨진 판, 10/28 26.05판) PDF 쪽 글로 한 번 더
+본다(pdf_page). 쪽만 거기서 정하고 나머지 확인은 같다. 그래도 못 정하면 걸린다.
 줄의 값은 '3만원'·'30%'·'50회'처럼 그 인용 문장 안에 있어야 한다. 인용이 빈 줄(공제 비율·연간 횟수)은
 같은 쪽·같은 조항의 인용 있는 줄이 모두 통과하고 그 인용 안에 값이 있어야 통과한다.
 줄과 별개로 판 단위 확인(version_flags)도 한다: 문서 전체에서 조항이 더해지거나 빠졌는지, 규칙이 인용하는 특약의
@@ -43,6 +45,7 @@ import json
 import re
 import statistics
 import sys
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import date
 from pathlib import Path
@@ -114,6 +117,9 @@ COVER_PAGES = 3
 
 # 새 판 줄 rule_id = 옛 줄 id + _V + 판 doc_id 끝(예: G4_3NB_MSK_DED_FIXED_V2510). 옮긴 줄을 또 옮기면 꼬리를 바꾼다.
 VERSION_TAIL_RE = re.compile(r"_V\d{4}$")
+
+# (doc_id, PDF 쪽) → 그 쪽 글(찾기용 모양), 없으면 None. 쪽 불분명 줄의 쪽을 PDF로 정할 때 쓴다(PdfPages, 테스트는 가짜 함수).
+PageText = Callable[[str, int], "str | None"]
 
 # 인용을 찾는 범위: 근거 쪽 앞뒤 이만큼. 5세대는 중증·비중증 표가 10쪽 넘게 떨어져 비슷한 문장이 또 있다.
 PAGE_WINDOW = 3
@@ -311,12 +317,14 @@ class Located:
     detail: str = ""
 
 
-def locate(r: RuleRow, old_chunks: list[Chunk], new_chunks: list[Chunk], shift: int) -> Located:
+def locate(r: RuleRow, old_chunks: list[Chunk], new_chunks: list[Chunk], shift: int,
+           page_text: PageText | None = None) -> Located:
     """인용 있는 약관 줄 하나를 새 판에서 찾고 자동 확인한다. old_chunks는 옛 줄 근거 문서(evidence.doc_id)의 조각.
 
     1. 문서 전체에서 틀(숫자만 비운 인용)이 나온 곳을 옛·새 차례대로 견준다: 글(숫자 포함)·나온 횟수·약관 이름이 같아야 한다.
        같은 문장이 담보·특약마다 되풀이돼서, 한 곳만 바뀌거나 다른 특약 문장에 붙는 것을 막는다.
     2. 짝지은 곳 중 옛 근거 쪽 ±3쪽에 있는 곳의 쪽 차이(조각 첫 쪽·끝 쪽 모두)가 하나로 같아야 새 쪽을 정한다.
+       갈리면 page_text(doc_id, 쪽) → 쪽 글이 있을 때 PDF 쪽 글로 정해 본다(pdf_page). 못 정하면 쪽 불분명으로 건다.
     3. 이 줄의 조각(옛 근거 쪽이 든 조각, 없으면 가장 가까운 조각) 전체 글이 옛 판과 같아야 한다.
        인용 밖에서 조항이 바뀐 것(예: '다만, … 보상하지 않습니다' 더해짐)을 막는다(10/27 결정: 조각이 다르면 건다).
     4. 줄의 값이 인용 안에 있어야 한다."""
@@ -337,9 +345,14 @@ def locate(r: RuleRow, old_chunks: list[Chunk], new_chunks: list[Chunk], shift: 
     p = r.evidence.page_pdf
     near = [(o, n) for o, n in zip(old, new) if _distance(o, p) <= PAGE_WINDOW]
     deltas = sorted({d for o, n in near for d in (n.start - o.start, n.end - o.end)})
-    if len(deltas) != 1:
-        return Located(False, expected, "page_unclear", f"쪽 차이가 곳마다 {deltas}")
-    page = max(1, p + deltas[0])
+    how = ""
+    if len(deltas) == 1:
+        page = max(1, p + deltas[0])
+    else:
+        page = pdf_page(r, rx, old, new, new_chunks[0].doc_id, page_text)
+        if page is None:
+            return Located(False, expected, "page_unclear", f"쪽 차이가 곳마다 {deltas}")
+        how = f"쪽은 PDF 쪽 글로 정함(조각 쪽 차이 {deltas})"
     best = min(_distance(o, p) for o, _ in near)
     own = [(o, n) for o, n in near if _distance(o, p) == best]
     changed = [(o, n) for o, n in own if o.chunk != n.chunk]
@@ -348,7 +361,85 @@ def locate(r: RuleRow, old_chunks: list[Chunk], new_chunks: list[Chunk], shift: 
         return Located(False, page, "context_changed", f"p.{n.start} 조각: {text_diff(o.chunk, n.chunk)}")
     if value_in(r, [r.evidence.quote]) is False:
         return Located(False, page, "value_unconfirmed", f"값 {r.value}이 인용 문장에 없어요")
-    return Located(True, page)
+    return Located(True, page, None, how)
+
+
+class PdfPages:
+    """PDF 한 쪽의 글(찾기용 모양). 쪽 불분명 줄의 쪽을 정할 때만 연다(pdf_page). 조각을 만들 때와 같은 쪽 읽기
+    (data/policy_pdf.read_page: 2단·표 칸)를 쓴다. pdfplumber extract_text로는 2단 편집의 통원 한도 문장이 잡히지 않았다.
+    문서 목록(documents.json)의 file로 열고, 파일이 없거나 못 읽는 쪽은 None(그 줄은 그대로 쪽 불분명으로 건다)."""
+
+    def __init__(self, documents: dict[str, dict], root: Path = ROOT):
+        self.documents, self.root = documents, root
+        self.pdfs: dict = {}
+        self.texts: dict[tuple[str, int], str | None] = {}
+
+    def __call__(self, doc_id: str, page: int) -> str | None:
+        if (doc_id, page) not in self.texts:
+            self.texts[doc_id, page] = self._read(doc_id, page)
+        return self.texts[doc_id, page]
+
+    def _read(self, doc_id: str, page: int) -> str | None:
+        import pdfplumber  # 여기서만 쓴다(테스트 대부분은 PDF 없이 돈다)
+        from data.policy_pdf import Table, read_page
+
+        if doc_id not in self.pdfs:
+            file = (self.documents.get(doc_id) or {}).get("file")
+            path = (Path(file) if Path(file).is_absolute() else self.root / file) if file else None
+            try:
+                self.pdfs[doc_id] = pdfplumber.open(path) if path and path.exists() else None
+            except Exception:  # noqa: BLE001  깨진 PDF면 쪽을 정하지 않고 건다
+                self.pdfs[doc_id] = None
+        pdf = self.pdfs[doc_id]
+        if pdf is None or not 1 <= page <= len(pdf.pages):
+            return None
+        try:
+            blocks = read_page(pdf, page).blocks
+        except Exception:  # noqa: BLE001
+            return None
+        return norm(" ".join(" ".join(" ".join(row) for row in b.rows) if isinstance(b, Table) else b.text for b in blocks))
+
+    def close(self) -> None:
+        for pdf in self.pdfs.values():
+            if pdf is not None:
+                pdf.close()
+        self.pdfs.clear()
+
+
+def _page_occurrences(rx: re.Pattern, occs: list[Occ], doc_id: str, page_text: PageText) -> list[tuple[int, str, str]] | None:
+    """틀이 나온 곳을 PDF 쪽 글에서 다시 찾는다: (쪽, 나온 글, 바로 앞 글). 조각이 걸친 쪽만 읽는다.
+    조각에서 찾은 곳(occs)과 하나하나 맞아야 한다(횟수·글이 같고 쪽이 그 조각 범위 안). 안 맞으면 None: PDF를 믿지 않는다."""
+    out = []
+    for p in sorted({p for o in occs for p in range(o.start, o.end + 1)}):
+        text = page_text(doc_id, p)
+        if text is None:
+            return None
+        out += [(p, m.group(0), text[max(0, m.start() - 12):m.start()]) for m in rx.finditer(text)]
+    if len(out) != len(occs) or any(not o.start <= p <= o.end or t != o.text for (p, t, _), o in zip(out, occs)):
+        return None
+    return out
+
+
+def pdf_page(r: RuleRow, rx: re.Pattern, old: list[Occ], new: list[Occ], new_doc_id: str,
+             page_text: PageText | None) -> int | None:
+    """조각 쪽으로 못 정한 줄(쪽 차이가 곳마다 다름)의 새 판 쪽을 PDF 쪽 글로 정한다. 못 정하면 None.
+
+    글이 같고 쪽 경계만 옮겨진 경우다(10/28 26.05판: 26.07판 p.91~92 조각이 p.90 한 쪽에 들어감). 옛·새 PDF에서 틀이
+    나온 곳을 쪽 단위로 차례대로 짝짓고, 옛 근거 쪽에 있던 곳의 새 쪽을 쓴다. 옛 근거 쪽에 같은 문장이 둘 이상이고
+    새 쪽이 갈리면(보상 조항 단서와 면책 호) 조항의 호 번호('15호' → 바로 앞 '15.')로 고르고, 그래도 못 고르면 None."""
+    if page_text is None:
+        return None
+    olds = _page_occurrences(rx, old, r.evidence.doc_id, page_text)
+    news = _page_occurrences(rx, new, new_doc_id, page_text)
+    if olds is None or news is None:
+        return None
+    pairs = [(o, n) for o, n in zip(olds, news) if o[0] == r.evidence.page_pdf]
+    if len({n[0] for _, n in pairs}) > 1:
+        item = re.findall(r"(\d+)호", r.evidence.article or "")
+        mark = re.compile(rf"(?<!\d){item[-1]}\.$") if item else None
+        pairs = [(o, n) for o, n in pairs if mark and mark.search(o[2]) and mark.search(n[2])]
+    pages = {n[0] for _, n in pairs}
+    return pages.pop() if len(pages) == 1 else None
 
 
 def _distance(o: Occ, page: int) -> int:
@@ -465,9 +556,11 @@ def _note(mark: str, source_id: str, source_doc: str, detail: str, old_note: str
 
 
 def make_drafts(new_doc_id: str, rules: list[RuleRow], versions: list[PolicyVersion], chunks_by_doc: dict[str, list[Chunk]],
-                documents: dict[str, dict], source_doc_id: str | None = None) -> tuple[str, list[Draft]]:
+                documents: dict[str, dict], source_doc_id: str | None = None,
+                page_text: PageText | None = None) -> tuple[str, list[Draft]]:
     """같은 세대 기존 판의 줄을 새 판으로 옮기고 줄마다 자동 확인한다. 파일은 쓰지 않는다. (원본 판 doc_id, 줄들).
-    chunks_by_doc: 문서 id → 조각. 새 판·옛 줄 근거 문서·기준 문서의 조각을 여기서 꺼낸다."""
+    chunks_by_doc: 문서 id → 조각. 새 판·옛 줄 근거 문서·기준 문서의 조각을 여기서 꺼낸다.
+    page_text: 주면 쪽 불분명 줄을 PDF 쪽 글로 다시 본다(draft_rules는 PdfPages를 넘김). 없으면 조각만 본다."""
     by_id = {v.doc_id: v for v in versions}
     if new_doc_id not in by_id:
         raise ValueError(f"{new_doc_id}가 판 목록(policy_versions.json)에 없어요. 읽고 등록하는 단계를 먼저 해요")
@@ -513,7 +606,7 @@ def make_drafts(new_doc_id: str, rules: list[RuleRow], versions: list[PolicyVers
     # 1. 인용 있는 약관 줄
     for r in policy_rows:
         if r.evidence.quote:
-            loc = locate(r, chunks_by_doc.get(r.evidence.doc_id, []), new_chunks, shift)
+            loc = locate(r, chunks_by_doc.get(r.evidence.doc_id, []), new_chunks, shift, page_text)
             located[r.rule_id] = loc
             drafts[r.rule_id] = draft(r, loc.page, r.evidence.quote if loc.passed else None, loc)
 
@@ -700,6 +793,7 @@ def check_result(doc_id: str, source_doc_id: str, drafts: list[Draft],
 
 
 def draft_rules(doc_id: str, *, write: bool = True, source_doc_id: str | None = None, check_cover: bool = True,
+                read_pages: bool = True,
                 rules_path: Path = RULES_PATH, drafts_dir: Path = DRAFTS_DIR, chunks_path: Path = CHUNKS_PATH,
                 versions_path: Path = VERSIONS_PATH, documents_path: Path = DOCUMENTS_PATH) -> DraftCheck:
     """③단계: 새 판(doc_id) 규칙을 같은 세대 기존 판에서 옮기고 자동 확인한다.
@@ -709,14 +803,20 @@ def draft_rules(doc_id: str, *, write: bool = True, source_doc_id: str | None = 
     rules/drafts/<doc_id>_판확인.txt에 걸린 내용을 적는다. 사람이 읽고 그 파일을 지워야 accept가 된다.
     write=False면 확인만 하고 파일은 쓰지 않는다. 앞 단계 결과가 없으면 ValueError(무엇이 없는지 한국어로).
     이미 규칙표에 그 판 줄이 있거나 drafts 파일이 있으면(사람이 고치는 중일 수 있어) 덮어쓰지 않고 ValueError.
-    check_cover=False면 표지는 보지 않는다(PDF 없이 조각만으로 시험할 때)."""
+    check_cover=False면 표지는 보지 않는다(PDF 없이 조각만으로 시험할 때). read_pages=False면 쪽 불분명 줄을
+    PDF 쪽 글로 다시 보지 않고 그대로 건다."""
     rules = load_rule_table(rules_path)
     pending = drafts_path(doc_id, drafts_dir)
     if write and pending.exists():
         raise ValueError(f"{pending}가 이미 있어요(걸린 줄 확인 중). 다 고쳤으면 accept, 처음부터 다시 하려면 그 파일을 지워요")
     versions, chunks_by_doc = load_versions(versions_path), load_chunks_by_doc(chunks_path)
     documents = load_documents(documents_path)
-    src, drafts = make_drafts(doc_id, rules, versions, chunks_by_doc, documents, source_doc_id)
+    pages = PdfPages(documents) if read_pages else None
+    try:
+        src, drafts = make_drafts(doc_id, rules, versions, chunks_by_doc, documents, source_doc_id, page_text=pages)
+    finally:
+        if pages:
+            pages.close()
     vflags = version_flags(doc_id, src, rules, chunks_by_doc, documents, versions, check_cover=check_cover)
     result = check_result(doc_id, src, drafts, vflags)
     if not write:

@@ -29,7 +29,7 @@
   let totalOnly = $state(false);
   let items = $state([{ treatment: null, cost: null, billing: null }]);
   let histMode = $state('none');
-  let histRows = $state([{ date: '', treatment: 'eswt', billing: 'nonbenefit' }]);
+  let histRows = $state([{ date: '', treatment: 'eswt', part: null, billing: 'nonbenefit' }]);
   let hint = $state(null);
   let root = $state(null);
 
@@ -48,6 +48,12 @@
     }, 350);
     return () => clearTimeout(timer);
   });
+
+  // 이전 치료 '있음'을 고르면 비어 있는 치료 부위 칸에 이번 진료 부위를 기본값으로 채워요(보이는 값이라 바꿀 수 있어요).
+  // 금감원 체외충격파 기준은 부위별로 세서, 이전 치료에 부위가 없으면 그 부위 횟수를 셀 수 없어요.
+  function fillHistParts() {
+    histRows = histRows.map((r) => (r.part ? r : { ...r, part: parts[0] ?? null }));
+  }
 
   function togglePart(code) {
     parts = parts.includes(code) ? parts.filter((p) => p !== code) : [...parts, code];
@@ -89,7 +95,10 @@
     if (code === 'ASK_COST') {
       totalOnly = false;
     }
-    if (code === 'ASK_HISTORY') histMode = 'yes';
+    if (code === 'ASK_HISTORY') {
+      histMode = 'yes';
+      fillHistParts();
+    }
     setTimeout(() => {
       const el = root?.querySelector(`[data-ask="${code}"]`);
       if (!el) return;
@@ -140,7 +149,7 @@
         ? []
         : histMode === 'unknown'
           ? null
-          : histRows.filter((r) => r.date && r.treatment).map((r) => ({ date: r.date, treatment: r.treatment, billing_category: r.billing || null }));
+          : histRows.filter((r) => r.date && r.treatment).map((r) => ({ date: r.date, treatment: r.treatment, body_parts: r.part ? [r.part] : null, billing_category: r.billing || null }));
     return { question: question.trim(), visit, history, filled };
   }
 </script>
@@ -305,11 +314,11 @@
     <div class="radios inline">
       <label class="check"><input type="radio" bind:group={histMode} value="none" /> 없음</label>
       <label class="check"><input type="radio" bind:group={histMode} value="unknown" /> 모름</label>
-      <label class="check"><input type="radio" bind:group={histMode} value="yes" /> 있음</label>
+      <label class="check"><input type="radio" bind:group={histMode} value="yes" onchange={fillHistParts} /> 있음</label>
     </div>
     {#if histMode === 'yes'}
       <table class="rows">
-        <thead><tr><th>날짜</th><th>치료</th><th>영수증 칸</th><th></th></tr></thead>
+        <thead><tr><th>날짜</th><th>치료</th><th>치료 부위</th><th>영수증 칸</th><th></th></tr></thead>
         <tbody>
           {#each histRows as row, i (i)}
             <tr>
@@ -317,6 +326,12 @@
               <td>
                 <select bind:value={row.treatment} aria-label="치료">
                   {#each Object.entries(meta.treatment) as [k, v] (k)}<option value={k}>{shortName(v)}</option>{/each}
+                </select>
+              </td>
+              <td>
+                <select bind:value={row.part} aria-label="치료 부위">
+                  <option value={null}>모름</option>
+                  {#each Object.entries(meta.body_part) as [k, v] (k)}<option value={k}>{shortName(v)}</option>{/each}
                 </select>
               </td>
               <td>
@@ -331,7 +346,7 @@
           {/each}
         </tbody>
       </table>
-      <button type="button" class="secondary small" onclick={() => (histRows = [...histRows, { date: '', treatment: treatment ?? 'eswt', billing: 'nonbenefit' }])}>이전 치료 더하기</button>
+      <button type="button" class="secondary small" onclick={() => (histRows = [...histRows, { date: '', treatment: treatment ?? 'eswt', part: parts[0] ?? null, billing: 'nonbenefit' }])}>이전 치료 더하기</button>
     {/if}
   </div>
 </div>

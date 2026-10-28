@@ -9,7 +9,18 @@ cp .env.example .env   # Windows는 copy .env.example .env, 그다음 .env에 OP
 python schemas.py      # "문제 없음"이 나오면 준비 끝
 ```
 
-API 서버 실행(저장소 맨 위에서): `uvicorn api.main:app --reload --port 8000` → http://localhost:8000/docs 에서 API를 눌러 볼 수 있어요. Svelte 화면(`web/`)이 이 API를 불러요.
+**화면 실행 (Svelte + FastAPI, 터미널 두 개)**
+
+```bash
+# 터미널 1: API 서버 (저장소 맨 위에서)
+uvicorn api.main:app --reload --port 8000     # http://localhost:8000/docs 에서 API를 눌러 볼 수 있어요
+# 터미널 2: 화면 (처음 한 번 npm install, Node.js LTS 필요)
+cd web
+npm install
+npm run dev                                   # http://localhost:5173
+```
+
+Streamlit 화면은 비상용으로 그대로 둬요.
 
 화면 실행(저장소 맨 위에서): `streamlit run app/app.py`. 검색·LLM 답변(`retrieval/pipeline.py`의 `answer()`)이 연결되기 전에는 규칙표 계산만으로 답하는 임시 흐름(`app/demo_answer.py`)을 써요.
 
@@ -24,6 +35,7 @@ API 서버 실행(저장소 맨 위에서): `uvicorn api.main:app --reload --por
 | 날짜 | 내용 | PR |
 |---|---|---|
 | 2026-10-28 | 새 판 자동 확인(규칙 담당): 조각 쪽 차이가 곳마다 달라 쪽을 못 정한 줄(쪽 불분명)은 PDF 쪽 글(data/policy_pdf.read_page)로 한 번 더 본다(`rules/draft.py` `pdf_page`·`PdfPages`, `draft_rules(read_pages=True)` 기본). PDF에서 찾은 곳이 조각에서 찾은 곳과 하나하나 맞을 때만 믿고, 옛 근거 쪽에 같은 문장이 둘이면 조항의 호 번호로 고르고, 못 고르면 그대로 건다. 26.05판 리허설에서 쪽 경계만 옮겨져 걸리던 10줄(통원 한도 2·면책 8)이 모두 통과해 버튼이 '금액까지'로 끝나고, 10줄 쪽은 PDF에서 따로 확인한 쪽과 같음. 5세대 정답 10문항 금액이 26.07판과 같음 | [#45](https://github.com/JJW000719/LG-CNS-KG-Project-2/pull/45) |
+| 2026-10-28 | 화면: Svelte 화면(web/, Vite). 증권 PDF 읽기·상품명·담보, 진료 정보(영수증 칸 기본값·피로 확인·같은 날 치료·이전 치료), 새 판 약관 가져오기(진행 단계), 계산서 모양 답변(낸 진료비 → 공제 → 한도 → 예상 금액)과 3층·근거. API 추가: POST /api/certificate/form(양식 → 증권 + 판 고르기, 담보 한도 규칙은 app/core.py form_coverages로 Streamlit과 같이 씀), 답변에 breakdown(계산 코드 값의 뺄셈), auto_item_billing | [#43](https://github.com/JJW000719/LG-CNS-KG-Project-2/pull/43) |
 | 2026-10-28 | API 서버(api/, FastAPI): 판 목록·코드표·예시 30문항, 증권 PDF 읽기, 판 고르기(목록에 없는 판이면 가져올 판 이름), 양식 도움말(영수증 칸·피로 신호), 3층 답변(서버에서도 개인정보 가림, 보류 판 문구·근거 요약 포함), 새 판 약관 가져오기(뒤에서 돌리고 job_id로 진행 단계, 한 번에 하나). Streamlit 화면과 같은 규칙을 쓰도록 공용 로직을 app/core.py로 옮김(화면 동작은 그대로). 테스트 api/test_api.py | [#41](https://github.com/JJW000719/LG-CNS-KG-Project-2/pull/41) |
 | 2026-10-28 | 화면: 금액 보류된 새 판(rules/draft.py version_state='held')이면 금액 상태를 '금액 보류 (새 판 계산 규칙 확인 중)'으로, ①층은 LLM 문장 대신 보류 안내(근거 조항은 그대로). 보류 안내 문장을 '기존 판과 다름' 대신 '자동 확인에서 사람이 봐야 할 줄'로(26.05판은 쪽 간격만 애매해 걸림) | (main 직접 반영) |
 | 2026-10-27 | 화면: 사이드바의 '검색·LLM 답변 사용' 스위치를 접힌 '개발용 설정' 안으로 옮김(기본 켜짐 그대로). 끄면 사이드바에 '규칙표 계산만으로 답해요' 경고 | (main 직접 반영) |

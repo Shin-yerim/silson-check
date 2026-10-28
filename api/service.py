@@ -78,6 +78,34 @@ def version_for(cert: Certificate) -> dict:
             "state": core.doc_state(pick.doc_id) if v else None, "notice": core.version_notice(pick.doc_id) if v else None}
 
 
+def form_certificate(product_name: str | None = None, insurer: str | None = None, contract_date: date | None = None,
+                     coverages: list[str] | None = None, cap_krw: int | None = None, read: Certificate | None = None) -> dict:
+    """화면 양식 → Certificate + 판 고르기 결과. Streamlit 화면의 증권 칸과 같은 규칙이에요.
+    - read(올린 증권에서 읽은 값)가 있으면 담보·한도는 그대로, 상품명·가입일은 비었을 때만 양식 값으로 채워요.
+    - 없으면 상품명·가입일로 판을 찾고, 담보를 안 고르면(None) 그 판의 담보 전체, 한도는 기본 20만 원이에요.
+    상품명도 가입일도 없으면 certificate=None(판을 아직 못 정함)."""
+    insurer = (insurer or "").strip() or "KB손해보험"
+    product_name = (product_name or "").strip() or None
+    pick_cert = Certificate(insurer=insurer, product_name=product_name, contract_date=contract_date, source="form", masked=True)
+    pick = select_version(pick_cert, demo_answer.versions()) if (product_name or contract_date) else None
+    v = next((v for v in demo_answer.versions() if pick and pick.status == "ok" and v.doc_id == pick.doc_id), None)
+    if read is not None:
+        data = read.model_dump()
+        data["product_name"] = data.get("product_name") or product_name
+        data["contract_date"] = data.get("contract_date") or contract_date
+        data["insurer"] = data.get("insurer") or insurer
+        cert = Certificate.model_validate(data)
+    elif not product_name and contract_date is None:
+        return {"certificate": None, "version": None, "default_coverages": []}
+    else:
+        codes = list(v.coverages_offered) if (coverages is None and v) else list(coverages or [])
+        cap = core.DEFAULT_CAP_KRW if cap_krw is None else cap_krw
+        cert = Certificate(insurer=insurer, product_name=product_name, contract_date=contract_date,
+                           coverages=core.form_coverages(codes, cap, v.generation if v else None), source="form", masked=True)
+    return {"certificate": cert.model_dump(mode="json"), "version": version_for(cert),
+            "default_coverages": list(v.coverages_offered) if v else []}
+
+
 def hints(question: str | None = None, disease_text: str | None = None, treatment: str | None = None,
           visit_date: date | None = None) -> dict:
     """양식 도움말: 치료로 정해지는 영수증 칸(급여·비급여)과 질문 속 단순 피로 신호. 판정은 하지 않고 사용자가 확인한다."""
@@ -106,12 +134,37 @@ def masked_input(ui: UserInput) -> UserInput:
     return UserInput.model_validate(data)
 
 
-def answer(ui: UserInput, use_llm: bool = True) -> dict:
-    """3층 답변(화면이 그대로 그릴 모양). 계산이 멈추면 계산만 흐름으로 답한다(app/core.py get_answer)."""
+def fill_item_billing(ui: UserInput) -> UserInput:
+    """같은 날 다른 치료 줄의 영수증 칸이 비었으면 치료로 정해지는 값(비급여 주사·체외충격파 등)으로 채운다.
+    Streamlit 화면의 '같은 날 다른 치료' 표와 같은 규칙. 치료로 못 정하면 비워 둔다(계산이 되묻는다)."""
+    vdate = ui.visit.visit_date
+    items = [it if it.billing_category or not it.treatment else
+             it.model_copy(update={"billing_category": core.billing_default(it.treatment, vdate)[0]}) for it in ui.visit.items]
+    return ui.model_copy(update={"visit": ui.visit.model_copy(update={"items": items})})
+
+
+def answer(ui: UserInput, use_llm: bool = True, auto_item_billing: bool = False) -> dict:
+    """3층 답변(화면이 그대로 그릴 모양). 계산이 멈추면 계산만 흐름으로 답한다(app/core.py get_answer).
+    auto_item_billing: 화면 양식에서 온 입력이면 True(같은 날 치료 줄의 빈 영수증 칸 채움). 정답 예시는 그대로 보낸다."""
+    ui = fill_item_billing(ui) if auto_item_billing else ui
     a = core.get_answer(masked_input(ui), use_llm)
     out = core.answer_view(a)
     out["used_llm"] = bool(use_llm and core.real_answer is not None)
+    out["breakdown"] = breakdown(ui, a)
     return out
+
+
+def breakdown(ui: UserInput, a) -> dict | None:
+    """계산서 한 장: 낸 진료비 → 공제 → (통원 한도로 줄어든 금액) → 예상 금액. 모두 계산 코드가 낸 값의 뺄셈이에요(LLM 아님).
+    같은 날 여러 치료(items)는 치료마다 공제가 달라 한 줄로 못 그리니 None(식만 보여 줘요)."""
+    calc = getattr(a, "calc", None)
+    cost = ui.visit.cost_krw
+    if calc is None or calc.amount_status != "computed" or calc.deductible_krw is None or not cost or ui.visit.items:
+        return None
+    cut = cost - calc.deductible_krw - calc.amount_krw
+    return {"cost_krw": cost, "deductible_krw": calc.deductible_krw, "cap_cut_krw": cut if cut > 0 else 0,
+            "amount_krw": calc.amount_krw, "formula": calc.formula,
+            "coverage": COVERAGE_LABELS.get(calc.coverage, calc.coverage) if calc.coverage else None}
 
 
 # ---------------------------------------------------------------- 새 판 약관 가져오기 (agent/)

@@ -18,7 +18,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from schemas import (  # noqa: E402
-    AMOUNT_STATUS_LABELS, ANSWER_LAYER_LABELS, Certificate, ExperimentConfig, UserInput,
+    AMOUNT_STATUS_LABELS, ANSWER_LAYER_LABELS, Certificate, CoverageItem, ExperimentConfig, UserInput,
 )
 from app import demo_answer  # noqa: E402
 from data.versions import GEN4_START, _same_line, version_label  # noqa: E402
@@ -73,6 +73,21 @@ def billing_default(treat: str | None, vdate: date | None) -> tuple[str | None, 
         return None, "MRI는 건강보험 기준에 맞으면 급여, 아니면 비급여예요"
     return None, "이 진료는 급여·비급여가 섞일 수 있어요"
 
+
+
+DEFAULT_CAP_KRW = 200000  # 증권을 안 올렸을 때 통원 1회(5세대 비중증은 1일)당 가입금액 기본값
+
+
+def form_coverages(codes: list[str], cap_krw: int | None, generation: int | None) -> list[CoverageItem]:
+    """증권 없이 양식으로 고른 담보 → CoverageItem. 3대비급여·비중증 MRI는 통원 한도가 없고,
+    5세대 비중증 통원(MRI 빼고)은 1일당, 나머지는 1회당 한도예요."""
+    items = []
+    for c in codes:
+        no_cap = c in ("three_nonbenefit", "severe_three_nonbenefit", "nonsevere_mri")
+        basis = "per_day" if (generation == 5 and c.startswith("nonsevere") and c != "nonsevere_mri") else "per_visit"
+        items.append(CoverageItem(code=c, outpatient_cap_krw=None if no_cap else cap_krw,
+                                  outpatient_cap_basis=None if no_cap else basis))
+    return items
 
 
 # ---------------------------------------------------------------- 새 판 (agent/)

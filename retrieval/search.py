@@ -8,6 +8,7 @@
 
 import hashlib
 import json
+import re
 from collections import OrderedDict
 from datetime import date
 from pathlib import Path
@@ -28,6 +29,11 @@ CHUNKS_PATH = ROOT / "data" / "processed" / "chunks.jsonl"
 ALIASES_PATH = ROOT / "data" / "processed" / "aliases.csv"
 INDEX_DIR = ROOT / "chroma_db" / "index"  # .gitignore의 chroma_db/ 아래라 커밋되지 않음
 SUPPORTED_RETRIEVAL = ("bm25", "vector", "hybrid")
+
+# Hybrid에서 점수를 낮출 조각: 조항 이름이 소개·배경·당사자 주장인 것(분쟁 개요, 민원내용·쟁점, '~란?' 등).
+# 10/28 골드 23문항 실험: 감점 0.5·0.7·맨 뒤 모두 같은 결과(Hit@5 20→22, 세대 필터와 함께 23)
+BACKGROUND_ARTICLE_RE = re.compile(r"분쟁 개요|분쟁의 배경|민원내용|쟁점|란\?|개요 및 추진배경|향후 계획")
+BACKGROUND_WEIGHT = 0.5
 
 
 
@@ -356,19 +362,24 @@ def hybrid_search(
                 rrf_scores.get(chunk_id, 0.0)
                 + 1.0 / (k + result.rank)
             )
-    # 3. RRF 점수 내림차순 정렬
+    # 3. 소개·배경·당사자 주장 조각은 지우지 않고 점수만 낮춘다(기준·판단 조각이 앞에 오게)
+    for chunk in chunks:
+        if chunk.chunk_id in rrf_scores and BACKGROUND_ARTICLE_RE.search(chunk.article or ""):
+            rrf_scores[chunk.chunk_id] *= BACKGROUND_WEIGHT
+
+    # 4. RRF 점수 내림차순 정렬
     ranked_ids = sorted(
         rrf_scores,
         key = lambda chunk_id: rrf_scores[chunk_id],
         reverse = True,)[:top_k]
 
-    # 4. 원본 chunk와 연결
+    # 5. 원본 chunk와 연결
     chunk_map = {
         chunk.chunk_id:chunk
         for chunk in chunks
     }
 
-    # 5. retrievedchunk 형식으로 반환
+    # 6. retrievedchunk 형식으로 반환
     retrieved = []
 
     for rank, chunk_id in enumerate(ranked_ids, start = 1):
@@ -457,11 +468,21 @@ def filter_args(doc_id: str | None, visit_date: date | None, config: ExperimentC
 
 
 def searchable_chunks(doc_id: str | None, visit_date: date | None, config: ExperimentConfig) -> list[Chunk]:
-    """search()가 실제로 검색하는 조각 (판·시행일·문서 층 필터를 통과한 것)."""
+    """search()가 실제로 검색하는 조각 (판·시행일·문서 층 필터를 통과한 것).
+
+    판 필터를 켜면 세대가 정해진 공개 문서(금융위 5세대 Q&A)도 그 세대 판에서만 검색한다(CONTRACT 10장 4번).
+    약관은 이미 판으로 걸렀고, 세대가 없는 금감원·복지부 문서는 모든 세대에서 남는다. 검색 전에 거르므로
+    top_k는 남은 조각으로 채운다(10/28 실험: 4세대 질문 top 5에 5세대 Q&A가 8칸).
+    """
     f_doc, f_date, layers = filter_args(doc_id, visit_date, config)
     if not layers:
         return []
-    return [chunk for chunk in load_chunks() if chunk_passes(chunk, f_doc, f_date, layers)]
+    chunks = [chunk for chunk in load_chunks() if chunk_passes(chunk, f_doc, f_date, layers)]
+    if config.version_filter:
+        from retrieval.pipeline import fits_generation  # pipeline이 이 모듈을 import해서 함수 안에서 부른다
+        generation = generation_of(doc_id)
+        chunks = [c for c in chunks if c.layer == "policy" or fits_generation(c.doc_id, generation)]
+    return chunks
 
 
 def searched_doc_ids(doc_id: str | None, visit_date: date | None, config: ExperimentConfig) -> list[str]:
@@ -495,8 +516,12 @@ def search(
     if config.aliases:
         query = expand_query(query, generation_of(doc_id))
 
-    # 같은 조건의 Chroma where 절 (chroma_where)
+    # 같은 조건의 Chroma where 절 (chroma_where). 세대 필터로 뺀 문서는 Chroma에서도 뺀다
     where = chroma_where(f_doc, f_date, layers)
+    kept = {c.doc_id for c in filtered_chunks}
+    dropped = sorted({c.doc_id for c in load_chunks() if chunk_passes(c, f_doc, f_date, layers)} - kept)
+    if dropped:
+        where = {"$and": [where, {"doc_id": {"$nin": dropped}}]}
 
     # 3. 검색 방식 선택
     if config.retrieval == "bm25":

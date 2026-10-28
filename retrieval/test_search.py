@@ -217,6 +217,59 @@ class SearchTest(unittest.TestCase):
         with patch.object(S, "ALIASES_PATH", Path(tempfile.mkdtemp()) / "none.csv"):
             self.assertEqual(S.load_alias_rows(), [])
 
+    def test_generation_filter_only_drops_generation_specific_docs(self):
+        """판 필터: 5세대 전용 금융위 Q&A는 4세대·판 모름에서 빠지고 5세대에서 남는다. 공통 기준·안내는 세대와 무관하게 남는다."""
+        c = cfg(layers=ALL_LAYERS)
+        day = date(2026, 9, 10)
+        public = {ch.doc_id for ch in self.chunks if ch.layer != "policy" and chunk_passes(ch, None, day, ALL_LAYERS)}
+        self.assertIn("FSC_GEN5_QA_2605", public)
+        for doc_id in ["KB_4G_2602", "KB_4G_2401", None]:
+            searched = set(S.searched_doc_ids(doc_id, day, c))
+            self.assertEqual(public - searched, {"FSC_GEN5_QA_2605"}, doc_id)
+        self.assertTrue(public <= set(S.searched_doc_ids("KB_5G_2607", day, c)))
+        # 판 필터를 끈 실험 설정은 그대로 둔다
+        self.assertIn("FSC_GEN5_QA_2605", S.searched_doc_ids("KB_4G_2602", day, cfg(layers=ALL_LAYERS, version_filter=False)))
+
+        q = "5세대 실손 비중증 특약 근골격계 이학요법치료 보장 제외 Q&A"
+        res4 = S.search(q, "KB_4G_2602", day, cfg(layers=ALL_LAYERS, top_k=20), embedding_model=FAKE)
+        res5 = S.search(q, "KB_5G_2607", day, cfg(layers=ALL_LAYERS, top_k=20), embedding_model=FAKE)
+        self.assertNotIn("FSC_GEN5_QA_2605", {r.doc_id for r in res4})
+        self.assertIn("FSC_GEN5_QA_2605", {r.doc_id for r in res5})
+
+    def test_top_k_filled_after_generation_filter(self):
+        """세대 필터는 검색 전에 걸려서 top_k를 남은 조각으로 채우고, 후보가 모자라면 남은 만큼 돌려준다."""
+        day = date(2026, 9, 10)
+        pool = S.searchable_chunks("KB_4G_2602", day, cfg(layers=ALL_LAYERS))
+        q = "5세대 실손 비중증 근골격계 이학요법치료"
+        for method in ["bm25", "vector", "hybrid"]:
+            five = S.search(q, "KB_4G_2602", day, cfg(method, layers=ALL_LAYERS, top_k=5), embedding_model=FAKE)
+            self.assertEqual(len(five), 5, method)
+            every = S.search(q, "KB_4G_2602", day, cfg(method, layers=ALL_LAYERS, top_k=len(pool) + 10),
+                             embedding_model=FAKE)
+            self.assertEqual({r.chunk_id for r in every}, {ch.chunk_id for ch in pool}, method)
+
+    def test_background_chunks_demoted_not_removed(self):
+        """Hybrid: 조항 이름이 배경·민원인 조각은 지우지 않고 RRF 점수만 BACKGROUND_WEIGHT배로 낮춘다."""
+        q = "체외충격파 치료횟수 기준"
+        chunks = [
+            Chunk(chunk_id="FSS_ESWT_2607-p001-92", doc_id="FSS_ESWT_2607", layer="fss_standard", page_pdf=1,
+                  article="분쟁 개요", text="체외충격파 치료횟수 기준 분쟁 개요 체외충격파 치료횟수 기준 (합성)"),
+            Chunk(chunk_id="FSS_ESWT_2607-p001-93", doc_id="FSS_ESWT_2607", layer="fss_standard", page_pdf=1,
+                  article="3. ㈏ 치료횟수·방법", text="체외충격파 치료횟수 기준은 연간 12회 이내 (합성)"),
+            Chunk(chunk_id="FSS_CASE_157-p001-92", doc_id="FSS_CASE_157", layer="fss_case", page_pdf=1,
+                  article="민원내용·쟁점", text="무릎 주사 비급여 주사료 (합성)"),
+        ]
+        with patch.object(S, "BACKGROUND_WEIGHT", 1.0):
+            plain = S.hybrid_search(q, chunks, top_k=5, embedding_model=FAKE)
+        demoted = S.hybrid_search(q, chunks, top_k=5, embedding_model=FAKE)
+        self.assertEqual([r.chunk_id for r in plain][0], "FSS_ESWT_2607-p001-92")  # 감점 전에는 배경 조각이 1위
+        self.assertEqual([r.chunk_id for r in demoted][0], "FSS_ESWT_2607-p001-93")
+        self.assertEqual({r.chunk_id for r in demoted}, {c.chunk_id for c in chunks})  # 삭제되지 않음
+        before = {r.chunk_id: r.score for r in plain}
+        for r in demoted:
+            factor = S.BACKGROUND_WEIGHT if r.chunk_id != "FSS_ESWT_2607-p001-93" else 1.0
+            self.assertAlmostEqual(r.score, before[r.chunk_id] * factor)
+
     def test_retrieval_modes(self):
         self.assertEqual(S.search("q", "KB_4G_2602", date(2026, 8, 10), cfg("none")), [])
         with self.assertRaises(NotImplementedError):

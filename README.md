@@ -23,7 +23,7 @@ API 서버 실행(저장소 맨 위에서): `uvicorn api.main:app --reload --por
 ## 변경 이력
 | 날짜 | 내용 | PR |
 |---|---|---|
-| 2026-10-28 | 새 판 등록 register_policy()가 가져온 약관 정보 FetchedPolicy를 그대로 받음(#35·#37에서 미뤄 둔 칸 맞추기): 칸 목록을 schemas.py FetchedPolicy에서 읽고, insurer(KB손해보험만)·pages(PDF 쪽수와 같아야 함)를 점검, fetched_at은 목록 메모에, 상대 경로 file은 저장소 맨 위 기준. 테스트는 dict 대신 FetchedPolicy로 등록 | (PR 번호) |
+| 2026-10-28 | 새 판 등록 register_policy()가 가져온 약관 정보 FetchedPolicy를 그대로 받음(#35·#37에서 미뤄 둔 칸 맞추기): 칸 목록을 schemas.py FetchedPolicy에서 읽고, insurer(KB손해보험만)·pages(PDF 쪽수와 같아야 함)를 점검, fetched_at은 목록 메모에, 상대 경로 file은 저장소 맨 위 기준. 테스트는 dict 대신 FetchedPolicy로 등록 | [#44](https://github.com/JJW000719/LG-CNS-KG-Project-2/pull/44) |
 | 2026-10-28 | API 서버(api/, FastAPI): 판 목록·코드표·예시 30문항, 증권 PDF 읽기, 판 고르기(목록에 없는 판이면 가져올 판 이름), 양식 도움말(영수증 칸·피로 신호), 3층 답변(서버에서도 개인정보 가림, 보류 판 문구·근거 요약 포함), 새 판 약관 가져오기(뒤에서 돌리고 job_id로 진행 단계, 한 번에 하나). Streamlit 화면과 같은 규칙을 쓰도록 공용 로직을 app/core.py로 옮김(화면 동작은 그대로). 테스트 api/test_api.py | [#41](https://github.com/JJW000719/LG-CNS-KG-Project-2/pull/41) |
 | 2026-10-28 | 화면: 금액 보류된 새 판(rules/draft.py version_state='held')이면 금액 상태를 '금액 보류 (새 판 계산 규칙 확인 중)'으로, ①층은 LLM 문장 대신 보류 안내(근거 조항은 그대로). 보류 안내 문장을 '기존 판과 다름' 대신 '자동 확인에서 사람이 봐야 할 줄'로(26.05판은 쪽 간격만 애매해 걸림) | (main 직접 반영) |
 | 2026-10-27 | 화면: 사이드바의 '검색·LLM 답변 사용' 스위치를 접힌 '개발용 설정' 안으로 옮김(기본 켜짐 그대로). 끄면 사이드바에 '규칙표 계산만으로 답해요' 경고 | (main 직접 반영) |

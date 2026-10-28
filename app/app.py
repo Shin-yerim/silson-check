@@ -161,8 +161,10 @@ def certificate_form() -> Certificate | None:
 
 
 # ---------------------------------------------------------------- 새 판 약관 가져오기 (agent/)
-HELD_TEXT = ("새로 들여온 {label}판 약관이에요. 계산 규칙 중 기존 판과 달라 확인 중인 줄이 있어서, "
+HELD_TEXT = ("새로 들여온 {label}판 약관이에요. 계산 규칙 중 자동 확인에서 사람이 봐야 할 줄이 나와서, "
              "금액은 확인 뒤에 알려 드려요. 지금은 약관 근거와 주의점만 답해요.")
+HELD_STATUS = "금액 보류 (새 판 계산 규칙 확인 중)"
+HELD_LAYER_TEXT = "이 판의 계산 규칙을 확인하고 있어서 금액은 확인 뒤에 알려 드려요. 아래는 이 치료와 관련된 약관 조항이에요."
 AUTO_TEXT = "새로 들여온 {label}판 약관이에요. 계산 규칙은 기존 판과 같은지 자동으로만 확인한 상태예요."
 
 
@@ -220,13 +222,20 @@ def agent_panel(cert: Certificate, label: str) -> None:
     st.error(run.message or "약관을 가져오지 못했어요.")
 
 
-def version_notice(doc_id: str | None) -> str | None:
-    """새로 들여온 판이면 안내 한 줄(규칙 상태로 정함). 사람이 확인한 판이면 None."""
+def doc_state(doc_id: str | None) -> str | None:
+    """그 판의 규칙 상태(rules/draft.py version_state). 모르면 None. 안내 때문에 화면을 멈추지 않는다."""
     if not doc_id or version_state is None:
         return None
     try:
-        state = version_state(doc_id)
-    except Exception:  # noqa: BLE001  안내 한 줄 때문에 화면을 멈추지 않는다
+        return version_state(doc_id)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def version_notice(doc_id: str | None) -> str | None:
+    """새로 들여온 판이면 안내 한 줄(규칙 상태로 정함). 사람이 확인한 판이면 None."""
+    state = doc_state(doc_id)
+    if state is None:
         return None
     v = next((v for v in demo_answer.versions() if v.doc_id == doc_id), None)
     label = v.version_label if v else doc_id
@@ -241,7 +250,7 @@ def show_agent_result(doc_id: str | None) -> None:
     if run.stage == "ready":
         st.success(f"{run.version_label}판 약관을 가져와 등록했어요. 계산 규칙도 기존 판과 같아 금액까지 답해요.")
     elif run.stage == "amount_on_hold":
-        st.info(f"{run.version_label}판 약관을 가져와 등록했어요. 계산 규칙 {len(run.failed_rules)}줄이 기존 판과 달라 "
+        st.info(f"{run.version_label}판 약관을 가져와 등록했어요. 계산 규칙 {len(run.failed_rules)}줄을 자동으로 확정하지 못해 "
                 "규칙 담당이 확인할 때까지 금액은 보류해요.")
         with st.expander("확인 중인 규칙 줄"):
             st.markdown("\n".join(f"- `{r}`" for r in run.failed_rules))
@@ -553,11 +562,14 @@ def show_citation(c, answer_text: str, key: str, calc_quotes: list[str] = ()) ->
 def show_answer(a) -> None:
     st.divider()
     st.subheader("답변")
+    held = doc_state(a.doc_id) == "held"
     note = version_notice(a.doc_id)
     if note:  # 금액 보류 판은 계산 사유가 '계산 범위 밖'으로 나와서, 그 대신 이유를 먼저 말한다
-        (st.warning if version_state and version_state(a.doc_id) == "held" else st.info)(note)
+        (st.warning if held else st.info)(note)
     status = AMOUNT_STATUS_LABELS[a.shown_status].split(" (")[0]
-    if a.shown_status == "computed":
+    if held and a.shown_status != "computed":  # '보상은 되지만 계산하지 않음'은 보류 판에 맞지 않는다(보상 여부도 확인 전)
+        st.markdown(f"**금액 상태:** {HELD_STATUS}")
+    elif a.shown_status == "computed":
         st.metric("약관상 예상 금액", f"{a.shown_amount_krw:,}원")
     else:
         st.markdown(f"**금액 상태:** {status}")
@@ -566,7 +578,10 @@ def show_answer(a) -> None:
     for layer in a.layers:
         with st.container(border=True):
             st.markdown(f"**{LAYER_ICON[layer.layer]} {ANSWER_LAYER_LABELS[layer.layer].split(':')[0][2:]}**")
-            st.write(SCOPE_RE.sub("", layer.text).strip() if layer.layer == "unknown" else layer.text)
+            if held and layer.layer == "policy_amount" and a.shown_status != "computed":
+                st.write(HELD_LAYER_TEXT)  # LLM은 보류 사실을 모르고 '규칙표에 없는 항목'으로 써서, 근거만 두고 문장은 바꾼다
+            else:
+                st.write(SCOPE_RE.sub("", layer.text).strip() if layer.layer == "unknown" else layer.text)
             for i, c in enumerate(layer.citations):
                 quotes = [e.quote for e in (a.calc.evidence if a.calc else []) if e.quote and e.doc_id == c.doc_id
                           and e.page_pdf <= (c.page_pdf_end or c.page_pdf) and (e.page_pdf_end or e.page_pdf) >= c.page_pdf]

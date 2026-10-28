@@ -34,6 +34,7 @@ Streamlit 화면은 비상용으로 그대로 둬요.
 ## 변경 이력
 | 날짜 | 내용 | PR |
 |---|---|---|
+| 2026-10-28 | AGENTS.md를 지금 구조에 맞춤: 화면은 Svelte(web/) + FastAPI(api/), Streamlit은 비상용, 화면 규칙은 app/core.py 한 곳, 새 판 흐름(에이전트 → 등록 → 자동 확인), 발표 시연과 시연 파일 되돌리기, 담당 표에 api/·web/, 테스트 목록에 api.test_api, 화면 실행 명령, PR 대상 브랜치 확인 | [#46](https://github.com/JJW000719/LG-CNS-KG-Project-2/pull/46) |
 | 2026-10-28 | 화면(Svelte): 되묻기를 답변 자리에서 바로 받음. 고르기형(원인·통원/입원·영수증 칸·중증·의료기관·치료)은 버튼을 누르면 칸을 채우고 다시 계산, 쓰기형(진료일·진료비·이전 치료·질환·부위·증권)은 '입력하러 가기'로 그 칸으로 데려가고 호박색으로 표시(채우면 사라짐). 증상 개선 확인(ASK_IMPROVEMENT)은 계산에 넘길 칸이 약속에 없어 금액은 그대로 두고 예/아니요에 따라 안내만 바꿈. API 답변에 asks(되묻기 코드·문장) | (main 직접 반영) |
 | 2026-10-28 | 새 판 자동 확인(규칙 담당): 조각 쪽 차이가 곳마다 달라 쪽을 못 정한 줄(쪽 불분명)은 PDF 쪽 글(data/policy_pdf.read_page)로 한 번 더 본다(`rules/draft.py` `pdf_page`·`PdfPages`, `draft_rules(read_pages=True)` 기본). PDF에서 찾은 곳이 조각에서 찾은 곳과 하나하나 맞을 때만 믿고, 옛 근거 쪽에 같은 문장이 둘이면 조항의 호 번호로 고르고, 못 고르면 그대로 건다. 26.05판 리허설에서 쪽 경계만 옮겨져 걸리던 10줄(통원 한도 2·면책 8)이 모두 통과해 버튼이 '금액까지'로 끝나고, 10줄 쪽은 PDF에서 따로 확인한 쪽과 같음. 5세대 정답 10문항 금액이 26.07판과 같음 | [#45](https://github.com/JJW000719/LG-CNS-KG-Project-2/pull/45) |
 | 2026-10-28 | 화면: Svelte 화면(web/, Vite). 증권 PDF 읽기·상품명·담보, 진료 정보(영수증 칸 기본값·피로 확인·같은 날 치료·이전 치료), 새 판 약관 가져오기(진행 단계), 계산서 모양 답변(낸 진료비 → 공제 → 한도 → 예상 금액)과 3층·근거. API 추가: POST /api/certificate/form(양식 → 증권 + 판 고르기, 담보 한도 규칙은 app/core.py form_coverages로 Streamlit과 같이 씀), 답변에 breakdown(계산 코드 값의 뺄셈), auto_item_billing | [#43](https://github.com/JJW000719/LG-CNS-KG-Project-2/pull/43) |

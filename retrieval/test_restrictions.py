@@ -79,6 +79,106 @@ class RestrictionTest(unittest.TestCase):
             self.assertTrue(all(e.layer == "notice" for e in f.evidence))
             self.assertTrue(any("개인적 필요" in e.quote for e in f.evidence))
 
+    def test_policy_exception_only_from_same_article(self):
+        """F1(10/28 Q14·Q15·Q23): 같은 구역이라는 이유만으로 제6조(보험료의 계산)의 '예외로 합니다'가 약관 근거의 예외로
+        붙었다. 약관 예외는 근거와 같은 조(제N조)일 때만 연결한다."""
+        from retrieval.restrictions import _article_no
+        for key, g in self.gold.items():
+            if g.expected.amount_status == "out_of_scope":
+                continue
+            with self.subTest(key=key):
+                for f in self.report(key).findings:
+                    for x in f.exceptions:
+                        if x.layer == "policy":
+                            self.assertIsNotNone(_article_no(x.article), x.article)
+                            self.assertIn(_article_no(x.article), {_article_no(e.article) for e in f.evidence})
+                        self.assertNotIn("보험료의 계산", x.article or "")
+
+    def test_policy_exception_same_article_kept_other_or_unnumbered_dropped(self):
+        """정상 예외 보존: 같은 조의 단서는 예외로 남고, 다른 조·조 번호 없는 조각은 같은 구역이어도 잇지 않는다."""
+        ui, ci, calc = self.calculation("Q14")
+        base = next(c for c in self.chunks if c.chunk_id == "KB_5G_2607-p101-02")
+        text = "다만, 이 조의 예외로 보상하는 경우를 정한 단서 (합성)"
+        same = base.model_copy(update={"chunk_id": "KB_5G_2607-p101-91", "text": text})
+        other = base.model_copy(update={"chunk_id": "KB_5G_2607-p101-92", "text": text, "article": "제6조(보험료의 계산)"})
+        bare = base.model_copy(update={"chunk_id": "KB_5G_2607-p101-93", "text": text, "article": None})
+        r = judge_restrictions(ui, calc, [base, same, other, bare], P.load_rules(), ci.doc_id, ci.generation)
+        f = next(f for f in r.findings if f.status == "excluded")
+        self.assertEqual([x.chunk_id for x in f.exceptions], ["KB_5G_2607-p101-91"])
+        self.assertEqual(f.exception_status, "needs_info")
+
+    def test_not_covered_has_no_contradicting_document_condition(self):
+        """F2(10/28 Q15·Q23): 계산이 not_covered인데 '원문만으로 지급 제외를 확정하지 않았어요'가 붙었다.
+        정부 안내 분류의 치료 목적 되묻기는 실제로 필요한 정보라 남는다."""
+        for key, g in self.gold.items():
+            if g.expected.amount_status != "not_covered":
+                continue
+            with self.subTest(key=key):
+                kinds = [f.kind for f in self.report(key).findings]
+                self.assertNotIn("document_condition", kinds)
+                if g.expected.reason == "NC_PERSONAL_NONBENEFIT":
+                    self.assertIn("treatment_purpose", kinds)
+
+    def test_policy_exclusion_has_no_public_clinical_question(self):
+        """10/28 Q14: 약관상 보상 제외가 확정됐는데 금감원 임상 조건('객관적 검사 결과를 확인받았나요?')을 물었다.
+        그 조건은 약관 제외를 바꾸지 못한다(Q13·Q17·Q20도 같은 구조)."""
+        for key in ("Q13", "Q14", "Q17", "Q20"):
+            with self.subTest(key=key):
+                r = self.report(key)
+                self.assertEqual(r.status, "excluded")
+                self.assertEqual([f.kind for f in r.findings], ["policy_exclusion"])
+
+    def test_personal_need_classification_has_no_benefit_count_exception(self):
+        """10/28 Q15·Q23: 비급여 개인적 필요 분류에 급여 인정 횟수 예외(수술·골절 시 연 24회)가 예외 근거로 붙었다.
+        같은 원문의 예외는 급여 횟수 판단(Q24)에는 그대로 붙는다."""
+        for key in ("Q15", "Q23"):
+            with self.subTest(key=key):
+                f = next(f for f in self.report(key).findings if f.kind == "treatment_purpose")
+                self.assertEqual(f.exceptions, [])
+                self.assertEqual(f.exception_status, "not_checked")
+                self.assertEqual(f.status, "needs_info")  # 치료 목적 되묻기는 남는다
+        q24 = next(f for f in self.report("Q24").findings if f.kind == "public_limit")
+        self.assertIn("MOHW_MANUAL_PR_2607-p001-02", [x.chunk_id for x in q24.exceptions])
+
+    def test_clinical_conditions_kept_unless_policy_excluded(self):
+        """정상 되묻기 보존: 약관 제외가 아닌 상태(computed·confirmed·needs_input·정부 분류)의 임상 조건은 남는다."""
+        for key in ("Q07", "Q09", "Q15", "Q24", "Q27"):
+            with self.subTest(key=key):
+                self.assertIn("clinical_condition", [f.kind for f in self.report(key).findings])
+
+    def test_other_statuses_keep_needed_questions(self):
+        """정상 되묻기 보존: not_covered가 아닌 계산 상태의 추가 확인은 그대로다."""
+        self.assertIn("document_condition", [f.kind for f in self.report("Q07").findings])    # computed
+        self.assertIn("improvement", [f.kind for f in self.report("Q08").findings])           # 증상 개선
+        q24 = next(f for f in self.report("Q24").findings if f.kind == "public_limit")        # needs_input
+        self.assertEqual(q24.status, "needs_info")
+        self.assertTrue(any("예외적으로" in e.quote for e in q24.exceptions))
+
+    def test_rendered_not_covered_text_has_no_false_exception_or_contradiction(self):
+        """화면 문구: 보상 제외·정부 분류 답에 제6조 가짜 예외와 '지급 제외를 확정하지 않았어요'가 없다."""
+        def fake_draft(*args):
+            return AnswerDraft(layers=[], amount_status="needs_input", amount_krw=None), P.Usage()
+        with patch.object(P, "_call_llm", side_effect=fake_draft), \
+             patch.object(P, "_call_verifier", side_effect=AssertionError("추가 검증 호출")), \
+             patch.object(S, "vector_search", side_effect=AssertionError("유료 검색 금지")):
+            for key in ("Q14", "Q15", "Q17", "Q23"):
+                with self.subTest(key=key):
+                    a = P.answer(self.gold[key].input, CONFIG)
+                    text = "\n".join(l.text for l in a.layers)
+                    self.assertNotIn("보험료의 계산", text)
+                    self.assertNotIn("원문만으로 지급 제외를 확정하지 않았어요", text)
+                    self.assertNotIn("위 예외 조건에 해당한다고", text)
+                    self.assertEqual(a.shown_status, "not_covered")
+                    if key in ("Q14", "Q17"):
+                        self.assertNotIn("객관적 검사 결과를 확인받았나요", text)
+                    else:
+                        self.assertIn("치료 목적인가요", text)
+            a = P.answer(self.gold["Q07"].input, CONFIG)  # computed: 확인 문구 유지
+            self.assertIn("원문만으로 지급 제외를 확정하지 않았어요", "\n".join(l.text for l in a.layers))
+            text = "\n".join(l.text for l in P.answer(self.gold["Q24"].input, CONFIG).layers)  # 급여 횟수 예외 유지
+            self.assertIn("위 예외 조건에 해당한다고", text)
+            self.assertIn("객관적 검사 결과를 확인받았나요", text)
+
     def test_manual_therapy_official_decision_not_background(self):
         r = self.report("Q07")
         f = next(f for f in r.findings if f.kind == "clinical_condition")

@@ -2386,6 +2386,8 @@ def select_evidence(candidates: list[RetrievedChunk], chunk_map: dict, calc: Cal
         조항 제목이 없는 조각만 본문으로 본다
     - 약관과 공개 기준(기준·안내·사례)을 나눠 고르고, 관련 있는 공개 기준은 최대 public_quota칸까지 남겨 둔다.
       (Q07처럼 1/16 시행 금감원 도수치료 기준이 있는데 약관 조각에 밀려 ②가 비었다)
+      계산 근거 자리(tier 0)는 관련성만 있는 조각에 밀리지 않는다: 공개 tier 0은 tier 1 약관에, 약관 tier 0은 공개
+      tier 0에 밀리지 않는다(둘을 합쳐 k를 넘으면 약관 tier 0 먼저). 약관 후보가 있으면 약관은 1칸 이상
     - public_candidates: 공개 기준 층만 따로 검색한 후보(없으면 candidates에서 약관이 아닌 것)
     - public_terms: 공개 기준의 관련성 판단 용어(치료 용어). 기준·사례는 치료별 문서라 담보 용어('3대비급여')만 겹쳐서는
       관련 있다고 보지 않는다(6/30 체외충격파에 무릎주사 사례가 뽑혔다). 없으면 relevance_terms
@@ -2403,6 +2405,7 @@ def select_evidence(candidates: list[RetrievedChunk], chunk_map: dict, calc: Cal
         return any(t in where for t in terms)
 
     party_intent = party_claim_intent(question)
+    on_evidence_ids = set()  # 계산 근거 자리(tier 0) 조각. 칸 배정에서 관련성만 있는 조각에 밀리지 않게
 
     def ranked(rs):
         out = []
@@ -2416,6 +2419,7 @@ def select_evidence(candidates: list[RetrievedChunk], chunk_map: dict, calc: Cal
                 on_evidence = any(evidence_location_match(chunk, e) for e in evidence)
             if on_evidence:
                 tier = 0
+                on_evidence_ids.add(r.chunk_id)
             elif chunk.layer == "policy":
                 if ev_sections and chunk.section not in ev_sections:
                     continue
@@ -2433,7 +2437,12 @@ def select_evidence(candidates: list[RetrievedChunk], chunk_map: dict, calc: Cal
     policy = ranked([r for r in candidates if r.layer == "policy"])
     public_pool = public_candidates if public_candidates is not None else [r for r in candidates if r.layer != "policy"]
     public = ranked([r for r in public_pool if r.layer != "policy"])
-    n_public = min(len(public), max(public_quota, k - len(policy)))
+    # 공개 tier 0 수만큼 공개 칸을 늘리되, 약관 tier 0 수(약관 후보가 있으면 최소 1칸)는 약관에 남긴다(합계 k 이하).
+    # 10/28 Q24: 계산 근거인 복지부 Q9·본문이 tier 1 약관에 밀림. 반대로 Q14의 약관 제외 조항도 공개 tier 0에 밀리지 않게
+    public_t0 = sum(r.chunk_id in on_evidence_ids for r in public)
+    policy_t0 = sum(r.chunk_id in on_evidence_ids for r in policy)
+    n_public = min(len(public), max(public_quota, k - len(policy), public_t0))
+    n_public = max(0, min(n_public, k - max(policy_t0, 1 if policy else 0)))
     n_policy = min(len(policy), k - n_public)
     chosen = policy[:n_policy] + public[:n_public]
     return [r.model_copy(update={"rank": i}) for i, r in enumerate(chosen, 1)]

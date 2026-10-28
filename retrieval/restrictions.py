@@ -18,6 +18,7 @@ NOT_FOUND = "찾아본 범위에서 확인된 제한은 없어요. 지급을 보
 _LIMIT = re.compile(r"보상하지|보장하지|제외|이내|한정|제한|초과|경우에 한|확인된 경우|적응증|금기증|객관적|개인적 필요")
 _EXCEPTION = re.compile(r"예외|특수한 사정|미충족.*검토")
 _BACKGROUND = re.compile(r"분쟁 개요|분쟁의 배경|민원내용|쟁점")
+_ARTICLE_NO = re.compile(r"^\s*제\s*(\d+)\s*조(?:\s*의\s*(\d+))?")
 
 
 @dataclass
@@ -81,6 +82,26 @@ def _contains(text: str, quote: str | None) -> bool:
     return bool(quote and _norm(quote) in _norm(text))
 
 
+def _article_no(article: str | None) -> tuple | None:
+    """조항 이름 맨 앞의 '제N조(의M)'. 없으면 None(조 번호를 믿고 판별할 수 없음)."""
+    m = _ARTICLE_NO.match(article or "")
+    return (m[1], m[2]) if m else None
+
+
+def _same_clause(chunk: Chunk, anchor: Chunk) -> bool:
+    """예외 원문을 이 근거에 연결해도 되는지. 공개 문서는 같은 문서·구역이면 된다.
+
+    약관은 같은 구역 안의 같은 조(제N조)여야 한다. 구역만 같으면 다른 조가 붙었다
+    (10/28 Q14: 특약2 제4조 보상 제외에 제6조(보험료의 계산)의 '예외로 합니다'). 조 번호가 없으면 잇지 않는다.
+    """
+    if chunk.doc_id != anchor.doc_id or chunk.section != anchor.section:
+        return False
+    if chunk.layer != "policy" and anchor.layer != "policy":
+        return True
+    number = _article_no(chunk.article)
+    return number is not None and number == _article_no(anchor.article)
+
+
 def _at(chunk: Chunk, evidence: Evidence) -> bool:
     return (chunk.doc_id == evidence.doc_id and pages_overlap(chunk, evidence)
             and _contains(chunk.text, evidence.quote))
@@ -113,7 +134,7 @@ def search_restrictions(chunks: list[Chunk], ui: UserInput, doc_id: str | None,
     chosen = sorted((by_id[r.chunk_id] for r in ranked),
                     key=lambda c: not bool(re.search(r"심의 결과|적응증|금기증|치료횟수|보상하지", c.article or "")))[:limit]
     linked = [c for c in active if _EXCEPTION.search(c.text)
-              and (any(c.doc_id == a.doc_id and c.section == a.section for a in chosen)
+              and (any(_same_clause(c, a) for a in chosen)
                    or (c.layer != "policy" and _LIMIT.search(c.text)
                        and any(t in _norm(c.text) for t in compact_terms)))
               and not _BACKGROUND.search(c.article or "")]
@@ -152,9 +173,11 @@ def judge_restrictions(ui: UserInput, calc: CalcResult | None, chunks: list[Chun
         ev = list({c.chunk_id: c for c in evidence}.values())
         if not ev:
             return
-        exceptions = [c for c in chunks if _EXCEPTION.search(c.text)
-                      and any((c.doc_id == a.doc_id and c.section == a.section)
-                              or (a.layer == c.layer == "notice") for a in ev)]
+        # 정부 안내의 개인적 필요 분류(비급여)에는 급여 인정 횟수의 예외(수술·골절 시 연 24회)가 적용되지 않는다
+        # (10/28 Q15·Q23: 근거 원문 속 횟수 예외가 그대로 붙음). 치료 목적 확인은 이 판단의 질문이 맡는다.
+        exceptions = [] if kind == "treatment_purpose" else [
+            c for c in chunks if _EXCEPTION.search(c.text)
+            and any(_same_clause(c, a) or (a.layer == c.layer == "notice") for a in ev)]
         conditions = dict(base, coverage=calc.coverage,
                           rule_conditions=[{"param": r.param, "value": r.value, "period": r.period,
                                             "treatments": r.treatments,
@@ -198,7 +221,8 @@ def judge_restrictions(ui: UserInput, calc: CalcResult | None, chunks: list[Chun
                  assumed_paid_count=c.assumed_paid_count), rows, calc.warnings)
 
     # 계산기의 약관 제외는 공개 기준 초과와 별도 상태로 보존한다.
-    if calc.amount_status == "not_covered" and calc.reason != "NC_PERSONAL_NONBENEFIT":
+    policy_excluded = calc.amount_status == "not_covered" and calc.reason != "NC_PERSONAL_NONBENEFIT"
+    if policy_excluded:
         ev = [ch for ch in chunks if ch.layer == "policy" and any(_at(ch, e) for e in calc.evidence)]
         add("excluded", "policy_exclusion", "계산 결과에서 이 약관의 보상 제외 또는 한도 소진이 확인됐어요.",
             ev, {"reason": calc.reason, "disease": v.disease},
@@ -267,14 +291,20 @@ def judge_restrictions(ui: UserInput, calc: CalcResult | None, chunks: list[Chun
                 {"treatment": treatment, "monthly_count": n, "count_limit": limit})
 
     # 의학적 조건은 존재를 안내할 수 있지만 미입력 검사/진단을 '없음'으로 바꾸지 않는다.
+    # 약관상 보상 제외가 확정됐으면 공개 기준의 임상 조건은 그 결론을 바꾸지 못해 묻지 않는다(10/28 Q14).
     for ch in chunks:
         if ch.layer == "fss_case" or _BACKGROUND.search(ch.article or ""):
+            continue
+        if policy_excluded and ch.layer != "policy":
             continue
         if ch.layer != "policy" and re.search(r"객관적.*검사|치료대상\(적응증\)|치료 금지대상\(금기증\)", ch.text):
             add("needs_info", "clinical_condition", "공식 문서의 의학적 적용 조건은 아래 원문과 같아요. 현재 입력만으로 충족 여부를 확정하지 않았어요.",
                 [ch], {"disease": v.disease, "body_parts": v.body_parts,
                        "clinical_assessment": "not_available"})
-        elif (any(_norm(TREATMENT_LABELS.get(it.treatment, "").split(" (")[0]) in _norm(sentence)
+        # 계산이 이미 보상 안 됨(not_covered)으로 정했으면 '지급 제외를 확정하지 않았어요'는 그 결론과 모순된다
+        # (10/28 Q15·Q23: '실손이 적용되지 않아요' 바로 아래에 붙음). 다른 계산 상태에서는 그대로 묻는다.
+        elif (calc.amount_status != "not_covered"
+              and any(_norm(TREATMENT_LABELS.get(it.treatment, "").split(" (")[0]) in _norm(sentence)
                   for it in v.all_items() if it.treatment
                   for sentence in re.split(r"[.!?\n]", ch.text)
                   if re.search(r"보상하지|보장하지|경우에 한", sentence))

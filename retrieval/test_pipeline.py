@@ -2729,6 +2729,42 @@ class EvidenceFitTest(unittest.TestCase):
         got = self.select(self.gold["Q17"].input, ["KB_4G_2602-p083-01", "KB_4G_2602-p083-02", "KB_4G_2602-p079-02"])
         self.assertTrue(any(self.cm[c].page_pdf == 83 for c in got), got)
 
+    def select_k(self, gid, policy_ids, public_ids, k):
+        """answer()처럼 판(doc_id)을 넘긴 관련성 용어로 고른다."""
+        ui = self.gold[gid].input
+        calc = self.calc(ui)
+        doc = P.select_version(ui.certificate, self.versions).doc_id
+        gen = 5 if doc.startswith("KB_5G") else 4
+        _, rel = P.search_terms(ui, calc, gen, doc)
+        tonly = [t for it in ui.visit.all_items() for t in P.treatment_terms(it.treatment, gen)]
+        got = P.select_evidence(self.rcs(policy_ids), self.cm, calc, rel, k, self.rcs(public_ids), public_terms=tonly,
+                                policy_doc_id=doc)
+        self.assertLessEqual(len(got), k)
+        self.assertEqual([r.rank for r in got], list(range(1, len(got) + 1)))
+        return [r.chunk_id for r in got]
+
+    def test_public_calc_evidence_not_displaced_by_related_policy(self):
+        """10/28 Q24(5세대 급여 도수): 계산 근거인 복지부 Q9·보도자료 본문이 관련성만 있는 약관(질병비급여 p.84·97)에
+        밀려 빠졌다. 공개 tier 0은 남기고, 약관 후보가 있으면 약관은 1칸 이상."""
+        policy = ["KB_5G_2607-p101-02", "KB_5G_2607-p084-01", "KB_5G_2607-p097-02"]
+        public = ["MOHW_MANUAL_QA_2607-p001-08", "MOHW_MANUAL_QA_2607-p001-09", "MOHW_MANUAL_QA_2607-p001-07",
+                  "MOHW_MANUAL_PR_2607-p001-01", "MOHW_MANUAL_QA_2607-p001-06"]  # Q11·Q12(관련만)·Q10·본문·Q9
+        got = self.select_k("Q24", policy, public, 5)
+        self.assertEqual(got, ["KB_5G_2607-p101-02", "MOHW_MANUAL_QA_2607-p001-08", "MOHW_MANUAL_QA_2607-p001-07",
+                               "MOHW_MANUAL_PR_2607-p001-01", "MOHW_MANUAL_QA_2607-p001-06"])
+        self.assertEqual(self.select_k("Q24", policy, public, 3)[0], "KB_5G_2607-p101-02")  # 칸이 적어도 약관 1칸
+
+    def test_policy_calc_evidence_not_displaced_by_public_calc_evidence(self):
+        """10/28 Q14(5세대 비중증 도수, 약관상 제외): 공개 tier 0을 늘려도 약관 제외 조항(tier 0)은 밀리지 않는다.
+        약관 tier 0이 k보다 많으면 약관이 먼저 칸을 쓴다."""
+        policy = ["KB_5G_2607-p101-02", "KB_5G_2607-p101-01", "KB_5G_2607-p100-03"]
+        public = ["MOHW_MANUAL_PR_2607-p001-01", "MOHW_MANUAL_QA_2607-p001-08", "MOHW_MANUAL_QA_2607-p001-06",
+                  "MOHW_MANUAL_QA_2607-p001-07"]
+        got = self.select_k("Q14", policy, public, 5)
+        self.assertEqual(got[:3], policy)
+        self.assertEqual(got[3:], ["MOHW_MANUAL_PR_2607-p001-01", "MOHW_MANUAL_QA_2607-p001-08"])
+        self.assertEqual(self.select_k("Q14", policy, public, 2), policy[:2])
+
 
 class GenerationScopedDocTest(unittest.TestCase):
     """CONTRACT 4.1: 금융위 5세대 Q&A는 5세대에만 근거로 쓴다. 실제 Q08(4세대 26.02 증식치료)의 ②에 Q&A 2번이 인용됐다."""

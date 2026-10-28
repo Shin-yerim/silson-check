@@ -14,6 +14,7 @@
   --unknown-tint: #eef1f4;
   --danger: #b42318;
   --danger-tint: #fdecea;
+  --on-policy: #ffffff;
   --radius-field: 6px;
   --radius-panel: 10px;
   --font: 'IBM Plex Sans KR', 'Apple SD Gothic Neo', 'Malgun Gothic', system-ui, sans-serif;
@@ -36,6 +37,7 @@
     --unknown-tint: #1e2832;
     --danger: #f2877d;
     --danger-tint: #3a1b19;
+    --on-policy: #0c1f1d;
     color-scheme: dark;
   }
 }
@@ -50,6 +52,8 @@ body {
   font-size: 16px;
   line-height: 1.6;
   -webkit-font-smoothing: antialiased;
+  word-break: keep-all; /* 한국어를 단어 중간에서 끊지 않게 */
+  overflow-wrap: anywhere;
 }
 
 h1, h2, h3 { line-height: 1.3; margin: 0; }
@@ -86,7 +90,7 @@ button.primary, button.secondary {
   cursor: pointer;
   border: 1px solid transparent;
 }
-button.primary { background: var(--policy); color: #fff; }
+button.primary { background: var(--policy); color: var(--on-policy); }
 button.primary:disabled { opacity: 0.6; cursor: progress; }
 button.secondary { background: transparent; border-color: var(--line); color: var(--ink); }
 button.link { background: none; border: 0; padding: 0; color: var(--policy); cursor: pointer; font-size: 14px; text-decoration: underline; }

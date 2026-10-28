@@ -196,7 +196,7 @@
   .wrap { max-width: 1180px; margin: 0 auto; padding: 0 16px; }
   .masthead { background: var(--paper); border-bottom: 1px solid var(--line); padding: 22px 0 18px; margin-bottom: 20px; }
   .masthead h1 { font-size: 28px; font-weight: 700; letter-spacing: -0.02em; color: var(--policy); }
-  .masthead p { color: var(--ink-soft); margin-top: 4px; max-width: 60ch; }
+  .masthead p { color: var(--ink-soft); margin-top: 4px; max-width: 72ch; }
 
   .layout { display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(0, 0.9fr); gap: 24px; align-items: start; padding-bottom: 48px; }
   .intake { display: grid; gap: 16px; min-width: 0; }

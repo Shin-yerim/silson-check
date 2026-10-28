@@ -4,8 +4,11 @@
     python data/register.py <PDF> --write            실제로 등록
     python data/register.py <PDF> --sale-from 2025-10-01 --sale-to 2025-12-31 --source-url https://... --write
 
-에이전트 총괄 함수(agent/run.py)는 register_policy(가져온 약관 정보)를 부르고 새 doc_id를 돌려받는다.
+에이전트 총괄 함수(agent/run.py)는 register_policy(가져온 약관 정보 FetchedPolicy)를 부르고 새 doc_id를 돌려받는다.
 등록할 수 없으면 RegisterError를 내고(이유는 .problems), 그때는 아무 파일도 바꾸지 않는다.
+- FetchedPolicy를 그대로 받는다(dict·dataclass도 됨). 칸 목록은 schemas.py의 FetchedPolicy에서 읽는다.
+  file은 저장소 기준 경로(data/raw/약관/…)면 저장소 맨 위에서 찾는다. insurer는 KB손해보험이어야 하고,
+  pages는 PDF 쪽수와 같아야 한다. fetched_at은 목록 메모에 남긴다.
 
 - 읽기는 policy_layout.py(세대·쪽 차이·검색 범위·표지), 조각은 chunk_policy.chunk_doc()를 그대로 쓴다.
 - 새 판은 supported=true로 넣는다(10/27 팀 정리 ③). 규칙표 줄은 규칙 담당의 자동 확인을 통과한 판만 들어오고,
@@ -39,12 +42,13 @@ import pdfplumber  # noqa: E402
 from chunk_policy import OUT_PATH, POLICY_DIR, RANGES_CSV, chunk_doc, doc_id_from_filename  # noqa: E402
 from policy_layout import PolicyLayout, read_layout  # noqa: E402
 from policy_pdf import BROKEN_PARA_MARK  # noqa: E402
-from schemas import Chunk, PolicyVersion, SourceDoc, read_jsonl, write_jsonl  # noqa: E402
+from schemas import Chunk, FetchedPolicy, PolicyVersion, SourceDoc, read_jsonl, write_jsonl  # noqa: E402
 
 DOCUMENTS = ROOT / "data/processed/documents.json"
 VERSIONS = ROOT / "data/processed/policy_versions.json"
-# 가져온 약관 정보(FetchedPolicy, 수집 담당이 schemas.py에 초안)에서 읽는 칸. file = 저장 위치, source = 자동 수집/사용자 업로드
-META_FIELDS = ("product_name", "version_label", "product_code", "sale_from", "sale_to", "source_url", "source")
+# 가져온 약관 정보(schemas.py FetchedPolicy)의 칸. file(저장 위치)은 따로 꺼내 쓴다. 이 밖의 칸은 '모르는 칸'으로 멈춘다
+META_FIELDS = tuple(k for k in FetchedPolicy.model_fields if k != "file")
+INSURER = "KB손해보험"
 ID_RE = re.compile(r"^(?P<doc>[A-Z0-9_]+)-p(?P<page>\d{3})-(?P<seq>\d{2})$")
 DOUBLED = re.compile(r"([가-힣])\1\1")  # 겹쳐 찍힌 굵은 글자가 합쳐지지 않은 것(예: 세세세)
 
@@ -165,6 +169,8 @@ def plan(pdf: Path, meta: dict | None = None, paths: Paths = Paths(), layout: Po
     reg.problems += lay.problems
     if reg.problems:
         return reg
+    if meta.get("insurer", INSURER) != INSURER:
+        reg.problems.append(f"가져온 약관 정보의 보험사 {meta['insurer']!r}는 지원하지 않아요({INSURER}만)")
     for k, got in (("product_code", lay.product_code), ("version_label", lay.version_label), ("product_name", lay.product_name)):
         if k in meta and str(meta[k]) != got:
             reg.problems.append(f"가져온 약관 정보의 {k}={meta[k]!r}가 표지의 {got!r}와 달라요")
@@ -190,9 +196,14 @@ def plan(pdf: Path, meta: dict | None = None, paths: Paths = Paths(), layout: Po
 
     with pdfplumber.open(pdf) as f:
         n_pages = len(f.pages)
+    if "pages" in meta and int(meta["pages"]) != n_pages:
+        reg.problems.append(f"가져온 약관 정보의 쪽수 {meta['pages']}가 PDF 쪽수 {n_pages}와 달라요(다른 파일이 저장됐을 수 있어요)")
+        return reg
     today = date.today().isoformat()
     how = {"upload": "사용자 업로드", "auto": "자동 수집"}.get(str(meta.get("source", "")), meta.get("source"))
     origin = f", 출처: {how}" if how else ""
+    if meta.get("fetched_at"):
+        origin += f", 가져온 때 {str(meta['fetched_at'])[:16].replace('T', ' ')}"
     try:
         reg.doc = SourceDoc(doc_id=lay.doc_id, title=f"{lay.product_name} 약관", layer="policy", issuer="KB손해보험",
                             file=rel, source_url=meta.get("source_url"), pages=n_pages, page_offset=lay.page_offset,
@@ -256,16 +267,18 @@ def _as_dict(fetched) -> dict:
 
 
 def register_policy(fetched, paths: Paths = Paths(), replace: bool = False, layout: PolicyLayout | None = None) -> str:
-    """에이전트가 부르는 입구. 가져온 약관 정보(저장 위치 file + META_FIELDS)를 받아 등록하고 새 doc_id를 돌려준다.
+    """에이전트가 부르는 입구. 가져온 약관 정보(FetchedPolicy: 저장 위치 file + META_FIELDS)를 받아 등록하고 새 doc_id를 돌려준다.
 
     등록할 수 없으면 RegisterError(이유 목록). 그때는 아무 파일도 바꾸지 않는다.
-    FetchedPolicy 칸 이름이 정해지면 이 함수의 칸 읽기만 맞춘다. layout은 이미 읽은 결과를 다시 쓸 때(테스트).
+    file이 상대 경로면 저장소 맨 위(paths.root) 기준이다(FetchedPolicy.file = 'data/raw/약관/…').
+    layout은 이미 읽은 결과를 다시 쓸 때(테스트).
     """
     meta = _as_dict(fetched)
     file = meta.pop("file", None)
     if not file:
         raise RegisterError(["가져온 약관 정보에 저장 위치(file)가 없어요"])
-    reg = plan(Path(file), meta, paths, layout=layout, replace=replace)
+    pdf = Path(file) if Path(file).is_absolute() else paths.root / file
+    reg = plan(pdf, meta, paths, layout=layout, replace=replace)
     if reg.problems:
         raise RegisterError(reg.problems)
     write(reg, paths)

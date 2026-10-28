@@ -21,11 +21,11 @@ python-dotenv==1.2.4
 # 화면 (app/)
 streamlit==1.66.1
 
-# API 서버 (api/) — 버전은 PC에서 설치해 확인한 뒤 고정해요(PR #41)
-fastapi
-uvicorn
-python-multipart
-httpx  # FastAPI TestClient(api/test_api.py)
+# API 서버 (api/) — 2026-10-28 Windows .venv에서 설치·확인(PR #41)
+fastapi==0.162.0
+uvicorn==0.54.0
+python-multipart==0.0.32
+httpx==0.28.1  # FastAPI TestClient(api/test_api.py)
 
 # 참고
 # - 2026-10-23 Windows·Python 3.12.10 가상환경에서 이 파일로 설치하고 `python schemas.py` 통과를 확인했어요(chromadb 필터 점검 포함).

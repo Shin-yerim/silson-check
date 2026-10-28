@@ -21,7 +21,8 @@ from api import service  # noqa: E402
 from app import core  # noqa: E402
 
 GOLD = {g.item_id: g for g in read_jsonl(core.GOLD, GoldItem)}
-NEW = "KB손보 실손의료비보장보험(무배당)(26.05)"
+NEW = "KB손보 실손의료비보장보험(무배당)(29.01)"  # 어느 PC의 판 목록에도 없을 판(시연 PC는 26.05판을 등록해 둠)
+NEW_LABEL = "29.01"
 
 
 def cert(name: str) -> Certificate:
@@ -49,7 +50,7 @@ class ServiceTest(unittest.TestCase):
         ok = service.version_for(cert("KB손보 실손의료비보장보험(무배당)(26.02)"))
         self.assertEqual((ok["pick"]["status"], ok["pick"]["doc_id"], ok["generation"], ok["fetch_label"]), ("ok", "KB_4G_2602", 4, None))
         new = service.version_for(cert(NEW))
-        self.assertEqual((new["pick"]["status"], new["fetch_label"]), ("unsupported", "26.05"))
+        self.assertEqual((new["pick"]["status"], new["fetch_label"]), ("unsupported", NEW_LABEL))
         self.assertIsNone(service.version_for(cert("KB손보 실손의료비보장보험(무배당)(20.01)"))["fetch_label"])  # 3세대 이전
 
     def test_answer_matches_gold_calc_only(self):
@@ -159,7 +160,7 @@ class RoutesTest(unittest.TestCase):
 
     def test_version_route(self):
         r = self.c.post("/api/version", json=cert(NEW).model_dump(mode="json"))
-        self.assertEqual(r.json()["fetch_label"], "26.05")
+        self.assertEqual(r.json()["fetch_label"], NEW_LABEL)
 
     def test_agent_routes(self):
         self.main.jobs = service.AgentJobs(run=fake_agent("ready", doc_id="KB_5G_2605"), on_done=lambda: None)

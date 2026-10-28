@@ -43,6 +43,9 @@ from schemas import (  # noqa: E402
 from rules.calc import calculate  # noqa: E402  CalcNotSupported·RuleTableError는 잡지 않고 그대로 올린다
 from retrieval.embeddings import SERVICE_EMBEDDING  # noqa: E402
 from retrieval.search import filter_args, load_chunks, search, searched_doc_ids  # noqa: E402
+from retrieval.restrictions import (  # noqa: E402
+    RestrictionReport, RetrievalResult, judge_restrictions, search_restrictions,
+)
 
 DOCUMENTS_PATH = ROOT / "data" / "processed" / "documents.json"
 VERSIONS_PATH = ROOT / "data" / "processed" / "policy_versions.json"
@@ -2750,6 +2753,237 @@ def _out_of_scope_answer(user_input: UserInput, config: ExperimentConfig, pick: 
 
 
 def answer(user_input: UserInput, config: ExperimentConfig) -> Answer:
+    """기존 공개 입구. 반환 모양과 계산 상태·금액은 그대로 유지한다."""
+    return answer_with_restrictions(user_input, config).answer
+
+
+def answer_with_restrictions(user_input: UserInput, config: ExperimentConfig) -> RetrievalResult:
+    """검색 내부 판단을 함께 받는 선택적 입구. 추가 LLM·임베딩 호출 없음.
+
+    공개 스키마에는 새 필드를 넣지 않는다. API 담당자는 restrictions.to_dict()를
+    별도 필드로 연결할 수 있다. 기존 호출자는 answer()를 그대로 사용한다.
+    """
+    reports: list[RestrictionReport] = []
+    result = _answer(user_input, config, reports)
+    return RetrievalResult(result, reports[0] if reports else RestrictionReport())
+
+
+def _restriction_context(user_input: UserInput, calc: CalcResult, config: ExperimentConfig,
+                         doc_id: str | None, generation: int | None, chunk_map: dict,
+                         terms: list[str]) -> RestrictionReport:
+    # 제한 판정은 필터를 끄는 실험 설정에서도 다른 판·미래 문서를 적용하지 않는다.
+    severe = (calc.coverage or "").startswith("severe_") or user_input.visit.severity == "severe"
+    documents = load_documents()
+    day = user_input.visit.visit_date
+    eligible = [c for c in chunk_map.values()
+                if (d := documents.get(c.doc_id)) is not None and d.layer == c.layer
+                and (day is not None or not (d.effective_from or d.effective_to))
+                and not (day and ((d.effective_from and day < d.effective_from)
+                                  or (d.effective_to and day > d.effective_to)))
+                and fits_generation(c.doc_id, generation)
+                and (policy_chunk_applies(c, calc, user_input, doc_id) if c.layer == "policy"
+                     else public_fits(c, doc_id, severe))]
+    context = search_restrictions(eligible, user_input, doc_id, terms,
+                                  allowed_layers=list(config.index_layers)) if config.retrieval != "none" else []
+    # 계산에 이미 연결된 제한은 검색 순위 밖이어도 원문과 대조한다.
+    context += [c for c in eligible if c.layer in config.index_layers
+                and any(evidence_location_match(c, e) for e in calc.evidence)]
+    context = list({c.chunk_id: c for c in context}.values())
+    return judge_restrictions(user_input, calc, context, load_rules(), doc_id, generation)
+
+
+def _restriction_questions(finding, user_input: UserInput) -> list[str]:
+    """새 입력 칸/코드를 만들지 않고, 확인이 필요한 사실만 자연어로 묻는다."""
+    questions = []
+    v = user_input.visit
+    if finding.kind == "improvement":
+        questions.append(ASK_TEMPLATES["ASK_IMPROVEMENT"])
+    elif finding.kind == "treatment_purpose":
+        questions.append("이번 치료는 질환 치료 목적인가요, 원문에 적힌 개인적 필요 목적인가요? 병원에서 청구 구분을 확인받았나요?")
+    elif finding.kind == "clinical_condition":
+        text = " ".join(e.quote for e in finding.evidence)
+        if "금기증" in text:
+            questions.append("아래 원문의 치료 금지대상에 해당하는 사항이 있는지 병원에서 확인받았나요?")
+        elif "적응증" in text:
+            if v.disease is None:
+                questions.append(ASK_TEMPLATES["ASK_DISEASE"])
+            if v.body_parts is None:
+                questions.append(ASK_TEMPLATES["ASK_BODY_PART"])
+            if not questions:
+                questions.append("입력한 진단과 치료 부위가 아래 원문의 적응증에 해당한다고 병원에서 확인받았나요?")
+        elif "검사" in text:
+            questions.append("병원에서 치료 필요성과 효과를 평가한 객관적 검사 결과를 확인받았나요?")
+    else:
+        facts = finding.compared_facts
+        if facts.get("period") == "fiscal_year" and v.billing_category is None:
+            questions.append(ASK_TEMPLATES["ASK_BILLING_CATEGORY"])
+        if user_input.history is None and finding.kind in ("public_limit", "policy_limit", "document_monthly_limit"):
+            questions.append(ASK_TEMPLATES["ASK_HISTORY"])
+        if facts.get("assumed_paid_count"):
+            questions.append("보상 여부가 확인되지 않은 이전 치료의 실제 보상 여부를 확인해 주실 수 있나요?")
+        if not questions and finding.status == "needs_info":
+            questions.append("아래 원문의 적용 조건을 충족하는지 병원이나 보험사에서 확인받았나요?")
+    return questions
+
+
+def _restriction_restatement(line: str, findings: list) -> bool:
+    """비교한 한도와 완전히 같은 단순 초과 문장만 중복으로 본다.
+
+    숫자가 같더라도 기간·부위 한도가 다르거나 다른 조건을 덧붙인 문장은 남긴다.
+    """
+    claim = re.sub(r"\[[^\]]+\]", "", line).strip()
+    claim = re.sub(r"^(?:이번\s*치료는\s*)?(?:(?:금감원|복지부|공개|분쟁조정)\s*기준(?:에\s*따라|상|으로|에서는|에서)?\s*)?", "", claim)
+    atom = re.compile(r"(연간|전체|부위당|주)\s*(\d+)\s*회(?:를|도)?\s*(?:초과(?:하였|했|합|해|하)?|넘(?:었|어|습)?)(?:고|으며|습니다|어요|요|니다)?")
+    matches = list(atom.finditer(claim))
+    if not matches or re.sub(r"[\s,.;·]|그리고|및", "", atom.sub("", claim)):
+        return False
+    for m in matches:
+        kind, limit = m[1], int(m[2])
+        supported = False
+        for f in findings:
+            if f.status != "confirmed":
+                continue
+            facts = f.compared_facts
+            if kind == "주":
+                supported |= f.kind == "public_weekly_limit" and facts.get("weekly_limit") == limit
+            elif f.kind == "public_limit" and facts.get("count_limit") == limit:
+                supported |= bool(facts.get("body_part")) == (kind == "부위당")
+        if not supported:
+            return False
+    return True
+
+
+def _restriction_layers(layers: list[AnswerLayer], report: RestrictionReport,
+                        user_input: UserInput, calc: CalcResult | None = None) -> list[AnswerLayer]:
+    """기존 판단을 한 번만 문장으로 옮긴다. 검색/LLM/계산은 호출하지 않는다.
+
+    확정된 공개 기준은 ②층을 앞으로 옮긴다. 층 코드와 금액은 바꾸지 않는다.
+    확정 층은 결론 → 적용 조건·출처 → 예외·질문 → 기존 설명 순서다.
+    미확정 약관 조건은 기존 조건부 금액 안내를 가리지 않고 뒤에 보충한다.
+    """
+    if report.status == "not_found" or not report.findings:
+        return layers
+    names = ("policy_amount", "public_caution", "unknown")
+    texts = {k: [] for k in names}
+    cites = {k: [] for k in names}
+    findings_by_layer = {k: [] for k in names}
+    replaced = {k: set() for k in names}
+    priorities = {k: 2 for k in names}
+    seen_findings, seen_questions, shown_sources = set(), set(), set()
+    ordered = sorted(report.findings, key=lambda f: {"excluded": 0, "confirmed": 1, "needs_info": 2}.get(f.status, 3))
+    for finding in ordered:
+        if not finding.evidence or finding.status not in ("excluded", "confirmed", "needs_info"):
+            continue  # 출처 없는 판단은 문장으로 확정하지 않는다.
+        identity = (finding.status, finding.kind, finding.explanation,
+                    json.dumps(finding.compared_facts, sort_keys=True, ensure_ascii=False))
+        if identity in seen_findings:
+            continue
+        seen_findings.add(identity)
+        target = "policy_amount" if all(e.layer == "policy" for e in finding.evidence) else "public_caution"
+        findings_by_layer[target].append(finding)
+        heading = {"excluded": "약관상 보상 제외", "confirmed": "기준 미충족 확인", "needs_info": "추가 확인 필요"}[finding.status]
+        if finding.status == "excluded":
+            reason = finding.compared_facts.get("reason")
+            detail = REASON_INFO[reason][1] if reason in REASON_INFO else finding.explanation
+            text = f"{heading}: {detail}"
+            replaced[target].add(detail)
+        else:
+            authority = DOC_LAYER_LABELS[finding.evidence[0].layer].split(".")[0]
+            text = f"{heading} ({authority}): {finding.explanation}"
+        texts[target].append(text)
+        replaced[target].add(finding.explanation)
+        if finding.status in ("confirmed", "excluded"):
+            priorities[target] = min(priorities[target], 0 if finding.status == "excluded" else 1)
+        # 코드 요약을 구조화 판단으로 대체한다. 다른 층의 경고는 지우지 않는다.
+        for code in finding.codes:
+            if code in WARNING_INFO:
+                source_layer, warning = WARNING_INFO[code]
+                if ((source_layer != "policy" and target == "public_caution")
+                        or (source_layer == "policy" and finding.kind == "improvement")):
+                    replaced[target].update((warning, CODEBOOK_PREFIX + warning))
+
+    if not seen_findings:
+        return layers
+
+    # 같은 층의 결론들을 먼저 모은 뒤 출처/질문을 붙여 다중 한도를 놓치지 않게 한다.
+    for target in names:
+        fs = findings_by_layer[target]
+        if not fs:
+            continue
+        if target == "public_caution":
+            replaced[target].add(NO_PUBLIC_CAUTION)
+        day = user_input.visit.visit_date
+        texts[target].append(f"적용 진료일: {day if day else '확인 전'}. "
+                             f"약관 판: {_doc_title(fs[0].conditions.get('policy_doc_id')) if fs[0].conditions.get('policy_doc_id') else '확인 전'}.")
+        if any(f.status == "confirmed" for f in fs):
+            texts[target].append(report.disclaimer)
+            replaced[target].add(FSS_NOT_POLICY)
+        for finding in fs:
+            facts = finding.compared_facts
+            if facts.get("period_start") and facts.get("period_end"):
+                texts[target].append(f"횟수 산정 기간: {facts['period_start']}~{facts['period_end']}.")
+            for e in finding.evidence + finding.exceptions:
+                if e.chunk_id not in shown_sources:
+                    where = _page_text(e.doc_id, e.page_pdf, e.page_pdf_end, e.page_printed)
+                    dates = (f" · 시행 {e.effective_from or '시작일 미기재'}~{e.effective_to or '종료일 미기재'}"
+                             if e.effective_from or e.effective_to else "")
+                    label = f"{_doc_title(e.doc_id)} · {where}" + (f" · {e.article}" if e.article else "") + dates
+                    is_exception = e in finding.exceptions
+                    texts[target].append(f"{'예외 근거(적용 여부 확인 전)' if is_exception else '근거'}: {label}")
+                    # 한도 결론은 비교 사실로 이미 설명했다. 임상 조건·예외는 원문을 함께 제공한다.
+                    if is_exception or finding.kind in ("clinical_condition", "treatment_purpose", "document_condition"):
+                        texts[target].append(f"공식 근거 원문: {e.quote}")
+                    shown_sources.add(e.chunk_id)
+                cites[target].append(Citation(doc_id=e.doc_id, page_pdf=e.page_pdf,
+                    page_pdf_end=e.page_pdf_end, page_printed=e.page_printed, article=e.article,
+                    quote=e.quote if len(e.quote) <= 200 else None, layer=e.layer, chunk_id=e.chunk_id))
+            questions = _restriction_questions(finding, user_input) if finding.status == "needs_info" else []
+            if finding.exceptions:
+                questions.append("위 예외 조건에 해당한다고 병원에서 확인받았나요? 예외 적용 여부는 아직 확인하지 못했어요.")
+            for question in questions:
+                if question not in seen_questions:
+                    texts[target].append(question)
+                    seen_questions.add(question)
+            if finding.kind == "treatment_purpose":
+                texts["policy_amount"].append("이 판단은 정부 안내에 따른 분류이며 약관 자체의 면책과 구분해요.")
+                if day and user_input.history:
+                    texts["unknown"].append(f"이번 계산 대상은 {day} 진료예요. 과거 다른 날짜의 진료까지 지급 여부를 한꺼번에 판단한 것은 아니에요.")
+        # 설명한 횟수 현황을 코드 요약으로 다시 나열하지 않는다.
+        if calc:
+            for c in calc.counters:
+                if c.period != "policy_year" and any(f.compared_facts.get("period") == c.period
+                       and f.compared_facts.get("body_part") == c.body_part
+                       and f.compared_facts.get("used_count") == c.used_count for f in fs):
+                    replaced[target].update((counter_line(c), CODEBOOK_PREFIX + counter_line(c)))
+
+    out = []
+    for layer in layers:
+        key = layer.layer
+        prefix = "\n".join(dict.fromkeys(texts[key]))
+        old = layer.text
+        if prefix and old.startswith(prefix):  # 같은 결과를 다시 조립해도 중복하지 않는다.
+            old = old[len(prefix):].lstrip()
+        elif prefix and old.endswith(prefix):
+            old = old[:-len(prefix)].rstrip()
+        retained = []
+        fs = findings_by_layer[key]
+        for line in old.splitlines():
+            clean = line.strip()
+            if clean in replaced[key] or clean in texts[key]:
+                continue
+            # 같은 초과를 바꿔 쓴 단순 문장만 제외한다. 예외·부정·별도 조건은 남긴다.
+            duplicate_claim = key == "public_caution" and _restriction_restatement(clean, fs)
+            if not duplicate_claim and clean not in retained:
+                retained.append(clean)
+        parts = ([prefix] if prefix else []) + retained
+        if key == "policy_amount" and priorities[key] == 2:
+            parts = retained + ([prefix] if prefix else [])
+        out.append(layer.model_copy(update={"text": "\n".join(parts),
+                                             "citations": _dedupe(layer.citations + cites[key])}))
+    return sorted(out, key=lambda layer: priorities[layer.layer])
+
+
+def _answer(user_input: UserInput, config: ExperimentConfig, reports: list[RestrictionReport]) -> Answer:
     """질문 하나의 최종 답변. 화면과 평가가 같은 입구로 부른다(CONTRACT.md 3장)."""
 
     # 0. 개인정보를 가리지 않은 질문은 LLM에도 임베딩 API에도 보내지 않는다(CONTRACT.md 2장 12번)
@@ -2810,6 +3044,8 @@ def answer(user_input: UserInput, config: ExperimentConfig) -> Answer:
     retrieved = select_evidence(candidates, chunk_map, calc, relevance, config.top_k, public_candidates,
                                 public_terms=treatment_only, policy_doc_id=doc_id, severe=severe,
                                 question=user_input.question)
+    restriction_report = _restriction_context(user_input, calc, config, doc_id, gen, chunk_map, treatment_only)
+    reports.append(restriction_report)
     f_doc, f_date, layers = filter_args(doc_id, visit_date, config)
     scope = SearchScope(
         reference_date=f_date, doc_id=f_doc, layers=layers,
@@ -2836,6 +3072,7 @@ def answer(user_input: UserInput, config: ExperimentConfig) -> Answer:
     counts = allowed_counts(calc, user_input, sources)
     layers_out, _dropped = assemble_layers(draft, calc, retrieved, chunk_map, scope, allowed, years, counts,
                                            user_input, [note] if note else None, alt, verifier=_call_verifier)
+    layers_out = _restriction_layers(layers_out, restriction_report, user_input, calc)
     ask = list(dict.fromkeys(list(pick.ask_back) + list(calc.ask_back) + note_asks))
     usage.latency_ms = int((time.perf_counter() - started) * 1000)
 

@@ -161,7 +161,10 @@ class PipelineTest(unittest.TestCase):
             DraftLayer(layer="public_caution", text="", source_ids=[]),
             DraftLayer(layer="unknown", text="병원의 진단 내용은 확인할 수 없어요.", source_ids=[]),
         ]
-        a = P.answer(self.gold["Q07"].input, FINAL)
+        # 이 검사는 LLM에서 제거된 문장의 고아 인용만 검사한다. 별도 BM25로
+        # 검증된 제한 근거의 추가는 test_restrictions에서 검사한다.
+        with patch.object(P, "_restriction_layers", side_effect=lambda layers, *args: layers):
+            a = P.answer(self.gold["Q07"].input, FINAL)
         by_id = {c.chunk_id: c for c in S.load_chunks()}
         ranked = [r.chunk_id for r in a.search_scope.retrieved]
         self.assertEqual([by_id[ranked[0]].layer, by_id[ranked[1]].layer], ["policy", "policy"])  # 두 문장 모두 ①에 맞는 근거

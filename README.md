@@ -27,6 +27,7 @@ Streamlit 화면은 비상용으로 그대로 둬요.
 ## 주요 문서
 - [데이터 형식 약속](CONTRACT.md): 정본은 [schemas.py](schemas.py)예요. `python schemas.py`로 자체 점검해요.
 - 지금 계획·흐름·담당: [AGENTS.md](AGENTS.md)의 '지금 계획'과 '폴더와 담당'을 봐요.
+- [검색·답변 모듈 안내](retrieval/README.md): `answer()`의 입력·출력, 예외, LLM 호출 수, 환경변수예요.
 - [에이전트 공용 안내](AGENTS.md): Claude Code·Codex·Copilot 에이전트가 읽는 팀 규칙이에요.
 - 문서 목록·판 목록: `data/processed/documents.json`·`policy_versions.json` 한 곳에만 있어요(정답지 빌드도 이 파일을 읽어요).
 - [팀 정답 30문항 검수표](eval/gold/gold_team_v0_검수표.md): 정답은 [gold_team_v0.jsonl](eval/gold/gold_team_v0.jsonl)이고 `python eval/gold/build_gold_team_v0.py`로 다시 만들어요. 팀 드라이브 자료만으로 만들었어요. 개인 작업용 정답은 `eval/gold/local/`에 두고 올리지 않아요.
@@ -34,6 +35,7 @@ Streamlit 화면은 비상용으로 그대로 둬요.
 ## 변경 이력
 | 날짜 | 내용 | PR |
 |---|---|---|
+| 2026-10-28 | 검색·답변: 초안 문장을 하나씩 의미 검증(Fail-Closed, 기본 gpt-4o-mini, `SILSON_VERIFIER_MODEL`로 변경). 원문 구간 ID만 고르는 응답 모양, 인용 원문에 주장의 조건·치료가 있는지 Python 재확인, 개인 사실·횟수는 입력·계산과 대조(일반 기준 인용 안 함), 앞 문장이 빠진 '이는·따라서' 문장 정리. 금액·상태·검색·계산·공개 스키마는 그대로. 모듈 안내 `retrieval/README.md` | [#48](https://github.com/JJW000719/LG-CNS-KG-Project-2/pull/48) |
 | 2026-10-28 | AGENTS.md를 지금 구조에 맞춤: 화면은 Svelte(web/) + FastAPI(api/), Streamlit은 비상용, 화면 규칙은 app/core.py 한 곳, 새 판 흐름(에이전트 → 등록 → 자동 확인), 발표 시연과 시연 파일 되돌리기, 담당 표에 api/·web/, 테스트 목록에 api.test_api, 화면 실행 명령, PR 대상 브랜치 확인 | [#46](https://github.com/JJW000719/LG-CNS-KG-Project-2/pull/46) |
 | 2026-10-28 | 화면(Svelte): 되묻기를 답변 자리에서 바로 받음. 고르기형(원인·통원/입원·영수증 칸·중증·의료기관·치료)은 버튼을 누르면 칸을 채우고 다시 계산, 쓰기형(진료일·진료비·이전 치료·질환·부위·증권)은 '입력하러 가기'로 그 칸으로 데려가고 호박색으로 표시(채우면 사라짐). 증상 개선 확인(ASK_IMPROVEMENT)은 계산에 넘길 칸이 약속에 없어 금액은 그대로 두고 예/아니요에 따라 안내만 바꿈. API 답변에 asks(되묻기 코드·문장) | (main 직접 반영) |
 | 2026-10-28 | 새 판 자동 확인(규칙 담당): 조각 쪽 차이가 곳마다 달라 쪽을 못 정한 줄(쪽 불분명)은 PDF 쪽 글(data/policy_pdf.read_page)로 한 번 더 본다(`rules/draft.py` `pdf_page`·`PdfPages`, `draft_rules(read_pages=True)` 기본). PDF에서 찾은 곳이 조각에서 찾은 곳과 하나하나 맞을 때만 믿고, 옛 근거 쪽에 같은 문장이 둘이면 조항의 호 번호로 고르고, 못 고르면 그대로 건다. 26.05판 리허설에서 쪽 경계만 옮겨져 걸리던 10줄(통원 한도 2·면책 8)이 모두 통과해 버튼이 '금액까지'로 끝나고, 10줄 쪽은 PDF에서 따로 확인한 쪽과 같음. 5세대 정답 10문항 금액이 26.07판과 같음 | [#45](https://github.com/JJW000719/LG-CNS-KG-Project-2/pull/45) |

@@ -3,7 +3,8 @@
   // 영수증 칸 기본값과 단순 피로 신호는 서버(/api/hints)가 알려 주고, 사용자가 확인한 값만 보내요.
   import { api, shortName } from './api.js';
 
-  let { meta, generation = null } = $props();
+  // needs: 답변이 되물은 코드(ASK_*). 그 칸에 호박색 표시를 하고, 채우면 표시가 사라져요.
+  let { meta, generation = null, needs = [] } = $props();
 
   const FATIGUE = 'simple_fatigue';
   const UNKNOWN = '모름';
@@ -31,6 +32,7 @@
   let histMode = $state('none');
   let histRows = $state([{ date: '', treatment: 'eswt', billing: 'nonbenefit' }]);
   let hint = $state(null);
+  let root = $state(null);
 
   const diseases = $derived(Object.entries(meta.disease).filter(([k]) => k !== FATIGUE));
   const autoBilling = $derived(hint?.billing_default ?? null);
@@ -50,6 +52,52 @@
 
   function togglePart(code) {
     parts = parts.includes(code) ? parts.filter((p) => p !== code) : [...parts, code];
+  }
+
+  // 되묻기 코드 → 아직 비었는지. 비었을 때만 호박색 표시를 해요.
+  function missing(code) {
+    if (!needs.includes(code)) return false;
+    switch (code) {
+      case 'ASK_VISIT_DATE': return !visitDate;
+      case 'ASK_VISIT_TYPE': return !visitType;
+      case 'ASK_TREATMENT': return !treatment;
+      case 'ASK_CAUSE': return !cause;
+      case 'ASK_BODY_PART': return parts.length === 0;
+      case 'ASK_DISEASE': return !disease && !diseaseText.trim();
+      case 'ASK_FACILITY_TYPE': return !facility;
+      case 'ASK_COST': return !costKnown || totalOnly || !(Number(cost) > 0);
+      case 'ASK_BILLING_CATEGORY': return !billing;
+      case 'ASK_HISTORY': return histMode !== 'yes' || !histRows.some((r) => r.date);
+      default: return true; // 중증 여부처럼 기본값이 있는 칸은 확인할 때까지 표시
+    }
+  }
+
+  // 답변 쪽 버튼으로 고른 값을 칸에 채운다(고르기형 되묻기).
+  export function setField(code, value) {
+    if (code === 'ASK_CAUSE') cause = value;
+    else if (code === 'ASK_VISIT_TYPE') visitType = value;
+    else if (code === 'ASK_TREATMENT') treatment = value;
+    else if (code === 'ASK_SEVERITY') severity = value;
+    else if (code === 'ASK_FACILITY_TYPE') facility = value;
+    else if (code === 'ASK_BILLING_CATEGORY') {
+      billingOverride = Boolean(autoBilling);
+      billingManual = value;
+    }
+  }
+
+  // 쓰기형 되묻기: 그 칸을 열어 화면 가운데로 데려가고 커서를 둔다.
+  export function focusField(code) {
+    if (code === 'ASK_COST') {
+      costKnown = true;
+      totalOnly = false;
+    }
+    if (code === 'ASK_HISTORY') histMode = 'yes';
+    setTimeout(() => {
+      const el = root?.querySelector(`[data-ask="${code}"]`);
+      if (!el) return;
+      el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      el.querySelector('input:not([disabled]), select:not([disabled]), textarea')?.focus({ preventScroll: true });
+    }, 0);
   }
 
   const toInt = (v) => (v === null || v === '' || v === undefined || Number.isNaN(Number(v)) ? null : Math.round(Number(v)));
@@ -99,7 +147,7 @@
   }
 </script>
 
-<div class="block">
+<div class="block" bind:this={root}>
   <label class="field">
     <span>질문</span>
     <textarea bind:value={question} placeholder="예: 9월 10일에 체외충격파 1회 받고 12만 원 냈어요. 얼마 받을 수 있어요?"></textarea>
@@ -107,8 +155,8 @@
   <p class="hint">이름·주민번호·전화번호는 적지 마세요. 보내기 전에 한 번 더 가려요.</p>
 
   <div class="grid">
-    <label class="field"><span>진료일</span><input type="date" bind:value={visitDate} min="2020-01-01" max="2030-12-31" /></label>
-    <label class="field">
+    <label class="field" data-ask="ASK_VISIT_DATE" class:need={missing('ASK_VISIT_DATE')}><span>진료일</span><input type="date" bind:value={visitDate} min="2020-01-01" max="2030-12-31" /></label>
+    <label class="field" data-ask="ASK_VISIT_TYPE" class:need={missing('ASK_VISIT_TYPE')}>
       <span>통원/입원</span>
       <select bind:value={visitType}>
         <option value={null}>{UNKNOWN}</option>
@@ -116,14 +164,14 @@
         <option value="inpatient">입원</option>
       </select>
     </label>
-    <label class="field">
+    <label class="field" data-ask="ASK_TREATMENT" class:need={missing('ASK_TREATMENT')}>
       <span>받은 치료</span>
       <select bind:value={treatment} onchange={() => (billingOverride = false)}>
         <option value={null}>{UNKNOWN}</option>
         {#each Object.entries(meta.treatment) as [k, v] (k)}<option value={k}>{v}</option>{/each}
       </select>
     </label>
-    <label class="field">
+    <label class="field" data-ask="ASK_CAUSE" class:need={missing('ASK_CAUSE')}>
       <span>원인</span>
       <select bind:value={cause}>
         <option value={null}>{UNKNOWN}</option>
@@ -136,7 +184,7 @@
         {#each Object.entries(PURPOSES) as [k, v] (k)}<option value={k}>{v}</option>{/each}
       </select>
     </label>
-    <label class="field">
+    <label class="field" data-ask="ASK_DISEASE" class:need={missing('ASK_DISEASE')}>
       <span>질환</span>
       <select bind:value={disease} disabled={purpose === 'fatigue'}>
         <option value={null}>{UNKNOWN}</option>
@@ -144,7 +192,7 @@
       </select>
     </label>
     <label class="field"><span>질환명(자유롭게)</span><input type="text" bind:value={diseaseText} /></label>
-    <label class="field">
+    <label class="field" data-ask="ASK_FACILITY_TYPE" class:need={missing('ASK_FACILITY_TYPE')}>
       <span>의료기관</span>
       <select bind:value={facility}>
         <option value={null}>{UNKNOWN}</option>
@@ -152,7 +200,7 @@
       </select>
     </label>
     {#if generation !== 4}
-      <label class="field">
+      <label class="field" data-ask="ASK_SEVERITY" class:need={missing('ASK_SEVERITY')}>
         <span>산정특례 대상 질환 치료인가요?{generation === 5 ? '' : ' (5세대만)'}</span>
         <select bind:value={severity}>
           <option value="non_severe">아니요 (비중증)</option>
@@ -163,7 +211,7 @@
     {/if}
   </div>
 
-  <fieldset class="parts">
+  <fieldset class="parts" data-ask="ASK_BODY_PART" class:need={missing('ASK_BODY_PART')}>
     <legend>치료 부위</legend>
     {#each Object.entries(meta.body_part) as [k, v] (k)}
       <label class="chip" class:on={parts.includes(k)}>
@@ -175,7 +223,7 @@
 
   <div class="cost">
     <label class="check"><input type="checkbox" bind:checked={costKnown} /> 진료비를 알아요</label>
-    <label class="field">
+    <label class="field" data-ask="ASK_COST" class:need={missing('ASK_COST')}>
       <span>본인이 낸 진료비(원) · 같은 날 다른 치료도 받았으면 이 치료 금액만</span>
       <input type="number" min="0" step="1000" bind:value={cost} disabled={!costKnown || totalOnly} />
     </label>
@@ -191,7 +239,7 @@
       <p class="hint">{hint?.billing_reason ?? ''}</p>
     {/if}
     {#if treatment !== null && (!autoBilling || billingOverride)}
-      <label class="field">
+      <label class="field" data-ask="ASK_BILLING_CATEGORY" class:need={missing('ASK_BILLING_CATEGORY')}>
         <span>영수증 칸</span>
         <select bind:value={billingManual}>
           <option value={null}>모름 / 아직 병원 가기 전</option>
@@ -255,7 +303,7 @@
     {/if}
   </div>
 
-  <div class="sub">
+  <div class="sub" data-ask="ASK_HISTORY" class:need={missing('ASK_HISTORY')}>
     <p class="label">이전에 같은 치료를 받은 적</p>
     <div class="radios inline">
       <label class="check"><input type="radio" bind:group={histMode} value="none" /> 없음</label>

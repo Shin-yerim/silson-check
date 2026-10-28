@@ -113,6 +113,16 @@ class ServiceTest(unittest.TestCase):
         self.assertEqual(service.fill_item_billing(ui).visit.items[0].billing_category, "nonbenefit")
         self.assertIsNone(ui.visit.items[0].billing_category)
 
+    def test_asks(self):
+        """되묻기는 코드와 문장으로 함께 온다(화면이 코드로 입력 칸을 찾는다)."""
+        ui = GOLD["Q02"].input
+        ui = ui.model_copy(update={"visit": ui.visit.model_copy(update={"cause": None, "cost_krw": None})})
+        asks = service.answer(ui, use_llm=False)["asks"]
+        codes = [a["code"] for a in asks]
+        self.assertTrue({"ASK_CAUSE", "ASK_COST"} & set(codes), codes)
+        self.assertTrue(all(a["text"] and a["text"] != a["code"] for a in asks))
+        self.assertEqual(service.answer(GOLD["Q02"].input, use_llm=False)["asks"], [])
+
     def test_hints(self):
         h = service.hints(treatment="eswt", visit_date=date(2026, 9, 1))
         self.assertEqual(h["billing_default"], "nonbenefit")

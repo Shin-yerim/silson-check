@@ -103,6 +103,23 @@ button.link { background: none; border: 0; padding: 0; color: var(--policy); cur
 
 details > summary { cursor: pointer; }
 
+/* ---------- 답변이 되물은 칸 ----------
+   호박색(②층 '주의' 색): 사용자가 틀린 게 아니라 정보가 더 필요하다는 뜻이라 빨강 대신 써요. 채우면 표시가 사라져요. */
+.need > span::after, .need > legend::after, .need > .label::after {
+  content: ' · 답변에 필요해요';
+  color: var(--caution);
+  font-weight: 600;
+}
+label.need input, label.need select, label.need textarea {
+  border-color: var(--caution);
+  box-shadow: 0 0 0 3px var(--caution-tint);
+}
+fieldset.need, div.need {
+  outline: 2px solid var(--caution);
+  outline-offset: 6px;
+  border-radius: var(--radius-field);
+}
+
 @media (prefers-reduced-motion: reduce) {
   * { transition: none !important; animation: none !important; }
 }

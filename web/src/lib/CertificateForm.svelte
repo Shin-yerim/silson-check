@@ -2,7 +2,8 @@
   // 1. 보험증권: 증권 PDF를 올리거나 상품명·가입일을 고른다. 증권 칸을 채우는 규칙은 서버(/api/certificate/form)가 정한다.
   import { api, won, shortName } from './api.js';
 
-  let { meta, versions, reloadKey = 0, info = $bindable(null) } = $props();
+  // needs: 답변이 되물은 코드(ASK_*). 증권 쪽 칸(상품명·가입일·담보·가입금액)에 호박색 표시를 해요.
+  let { meta, versions, reloadKey = 0, needs = [], info = $bindable(null) } = $props();
 
   const DIRECT = '__direct';
   let productChoice = $state('');
@@ -17,6 +18,23 @@
   let reading = $state(false);
   let readError = $state('');
   let formError = $state('');
+  let root = $state(null);
+  let moreOpen = $state(false);
+
+  const IN_MORE = ['ASK_CONTRACT_DATE', 'ASK_REJOIN_DATE', 'ASK_COVERAGES', 'ASK_SUM_INSURED'];
+  const need = (code) => needs.includes(code);
+
+  // 쓰기형 되묻기: 접힌 '증권 내용 직접 수정'을 열고 그 칸으로 데려간다. 재가입일 칸은 따로 없어 가입일로 보내요.
+  export function focusField(code) {
+    const target = code === 'ASK_REJOIN_DATE' ? 'ASK_CONTRACT_DATE' : code === 'ASK_VERSION_LABEL' ? 'ASK_CERTIFICATE' : code;
+    if (IN_MORE.includes(target)) moreOpen = true;
+    setTimeout(() => {
+      const el = root?.querySelector(`[data-ask="${target}"]`);
+      if (!el) return;
+      el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      el.querySelector('input:not([disabled]), select:not([disabled])')?.focus({ preventScroll: true });
+    }, 0);
+  }
 
   const productNames = $derived([...new Set(versions.map((v) => v.product_name))]);
   const productName = $derived(readCert?.product_name || (productChoice === DIRECT ? productDirect.trim() : productChoice));
@@ -86,8 +104,8 @@
   }
 </script>
 
-<div class="block">
-  <div class="upload">
+<div class="block" bind:this={root}>
+  <div class="upload" data-ask="ASK_CERTIFICATE" class:need={(need('ASK_CERTIFICATE') || need('ASK_VERSION_LABEL')) && !readCert}>
     {#if readCert}
       <div class="note info">
         <p>증권에서 담보 {readCert.coverages.length}개를 읽었어요. 올린 파일은 저장하지 않아요.</p>
@@ -120,7 +138,7 @@
     <p class="hint">상품명(증권에서 읽음): <strong>{readCert.product_name}</strong></p>
   {:else}
     <div class="row">
-      <label class="field grow">
+      <label class="field grow" class:need={need('ASK_VERSION_LABEL') || need('ASK_CERTIFICATE')}>
         <span>상품명</span>
         <select bind:value={productChoice} onchange={onProductChange}>
           {#each productNames as name (name)}
@@ -139,18 +157,18 @@
     <p class="hint">증권 맨 위에 적힌 상품명이에요. 끝의 (26.02) 같은 판 표시로 약관을 골라요. 몇 세대인지는 몰라도 돼요.</p>
   {/if}
 
-  <details class="more">
+  <details class="more" bind:open={moreOpen}>
     <summary>증권 내용 직접 수정 (선택)</summary>
     <div class="more-body">
       <p class="hint">몰라도 괜찮아요. 비워 두거나 기본값 그대로 두면 돼요.</p>
       <div class="row">
         <label class="field grow"><span>보험사</span><input type="text" bind:value={insurer} /></label>
-        <label class="field grow"><span>가입일(계약일) · 모르면 비워 두세요</span><input type="date" bind:value={contractDate} min="2000-01-01" max="2030-12-31" /></label>
+        <label class="field grow" data-ask="ASK_CONTRACT_DATE" class:need={(need('ASK_CONTRACT_DATE') || need('ASK_REJOIN_DATE')) && !contractDate}><span>가입일(계약일) · 모르면 비워 두세요</span><input type="date" bind:value={contractDate} min="2000-01-01" max="2030-12-31" /></label>
       </div>
       {#if readCert}
         <p class="hint">담보·가입금액·통원 한도는 올린 증권에서 읽은 값을 써요.</p>
       {:else}
-        <fieldset class="covs">
+        <fieldset class="covs" data-ask="ASK_COVERAGES" class:need={need('ASK_COVERAGES')}>
           <legend>가입한 담보 · 기본값은 이 상품의 담보 전체</legend>
           {#each Object.entries(meta.coverage) as [code, label] (code)}
             <label class="check">
@@ -159,7 +177,7 @@
             </label>
           {/each}
         </fieldset>
-        <label class="field">
+        <label class="field" data-ask="ASK_SUM_INSURED" class:need={need('ASK_SUM_INSURED')}>
           <span>통원 1회(5세대 비중증은 1일)당 가입금액(원) · 기본 20만 원</span>
           <input type="number" min="0" step="10000" bind:value={cap} />
         </label>

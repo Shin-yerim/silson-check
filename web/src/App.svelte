@@ -17,6 +17,7 @@
   let reloadKey = $state(0);
   let agentRun = $state(null);
   let visitForm = $state(null);
+  let certForm = $state(null);
 
   let useLlm = $state(true);
   let busy = $state(false);
@@ -27,6 +28,21 @@
   const version = $derived(certInfo?.version ?? null);
   const pick = $derived(version?.pick ?? null);
   const generation = $derived(version?.generation ?? null);
+  // 답변이 되물은 코드. 직접 입력일 때 입력 칸에 호박색 표시를 해요.
+  const needs = $derived(mode === 'direct' ? (answer?.asks ?? []).map((a) => a.code) : []);
+  const CERT_ASKS = ['ASK_CERTIFICATE', 'ASK_VERSION_LABEL', 'ASK_CONTRACT_DATE', 'ASK_REJOIN_DATE', 'ASK_COVERAGES', 'ASK_SUM_INSURED'];
+
+  // 고르기형 되묻기에 답함: 칸을 채우고 바로 다시 계산
+  function onPick(code, value) {
+    visitForm?.setField(code, value);
+    submit();
+  }
+
+  // 쓰기형 되묻기: 그 칸으로 데려가기
+  function onGoto(code) {
+    (CERT_ASKS.includes(code) ? certForm : visitForm)?.focusField(code);
+  }
+
   const pickedVersion = $derived(versions.find((v) => pick?.status === 'ok' && v.doc_id === pick.doc_id));
 
   onMount(async () => {
@@ -132,7 +148,7 @@
       {:else}
         <div class="panel">
           <h2><span class="step">1</span>보험증권</h2>
-          <CertificateForm {meta} {versions} {reloadKey} bind:info={certInfo} />
+          <CertificateForm bind:this={certForm} {meta} {versions} {reloadKey} {needs} bind:info={certInfo} />
           {#if version?.fetch_label}
             <AgentPanel {meta} certificate={certInfo.certificate} label={version.fetch_label} ondone={onAgentDone} />
           {:else if pick?.status === 'ok'}
@@ -157,7 +173,7 @@
 
         <div class="panel">
           <h2><span class="step">2</span>질문과 진료 정보</h2>
-          <VisitForm bind:this={visitForm} {meta} {generation} />
+          <VisitForm bind:this={visitForm} {meta} {generation} {needs} />
         </div>
       {/if}
 
@@ -181,7 +197,7 @@
 
     <aside class="result" aria-label="답변" aria-live="polite">
       {#if answer}
-        <AnswerView {answer} />
+        <AnswerView {answer} {meta} interactive={mode === 'direct'} onpick={onPick} ongoto={onGoto} />
       {:else}
         <div class="empty">
           <p>증권과 진료 정보를 넣고 <strong>예상 보험금 보기</strong>를 누르면 여기에 계산서와 근거가 나와요.</p>

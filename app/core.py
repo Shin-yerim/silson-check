@@ -18,7 +18,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from schemas import (  # noqa: E402
-    AMOUNT_STATUS_LABELS, ANSWER_LAYER_LABELS, Certificate, CoverageItem, ExperimentConfig, UserInput,
+    AMOUNT_STATUS_LABELS, ANSWER_LAYER_LABELS, ASK_TEMPLATES, Certificate, CoverageItem, ExperimentConfig, UserInput,
 )
 from app import demo_answer  # noqa: E402
 from data.versions import GEN4_START, _same_line, version_label  # noqa: E402
@@ -335,6 +335,8 @@ def answer_view(a) -> dict:
         "amount_krw": a.shown_amount_krw if computed else None,
         "status_text": HELD_STATUS if held and not computed else AMOUNT_STATUS_LABELS[a.shown_status].split(" (")[0],
         "ask_back_text": a.ask_back_text,
+        # 되묻기 하나하나(코드 + 묻는 문장). 화면이 코드로 입력 칸을 찾아 버튼을 보이거나 그 칸으로 데려간다.
+        "asks": [{"code": c, "text": ASK_TEMPLATES.get(c, c)} for c in dict.fromkeys(getattr(a, "ask_back", None) or [])],
         "layers": layers,
         "searched": {"reference_date": scope.reference_date.isoformat() if scope and scope.reference_date else None,
                      "titles": [docs[d].title if d in docs else d for d in scope.doc_ids_searched]} if scope and scope.doc_ids_searched else None,

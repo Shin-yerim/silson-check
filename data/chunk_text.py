@@ -1,6 +1,6 @@
 """외부기준·분쟁사례 문서를 항목·문답 단위로 잘라 data/processed/chunks.jsonl에 더한다.
 
-    python data/chunk_text.py          documents.json의 약관 밖 문서(txt 9개 + 금융위 Q&A PDF) → chunks.jsonl (약관 조각은 그대로 둠)
+    python data/chunk_text.py          documents.json의 약관 밖 문서(txt 10개 + 금융위 Q&A PDF) → chunks.jsonl (약관 조각은 그대로 둠)
 
 - 문서 id·층·적용 기간은 data/processed/documents.json(정본)에서 가져온다. 기준·안내 조각은 effective_from을 채우고,
   분쟁사례는 날짜로 거르지 않아 비워 둔다(CONTRACT.md 6장).
@@ -10,6 +10,8 @@
   - 금감원 보도자료: Ⅰ / Ⅱ 기본방향 / Ⅱ.1 (가)·(나)·(다) / Ⅱ.2 / Ⅲ
   - 복지부 질의응답: 문답 하나(chunk_type=qa, article=Q11)
   - 복지부 보도자료: 본문 문단을 길이로 묶음 / 붙임
+  - 심평원 MRI 급여기준 고시: 1.의 가.(급여대상)·나.(급여횟수)·다.·라. / 2.(비급여). 조각마다 고시 제목을 앞에 붙인다
+    ('허리 MRI' 질문에 '나. 급여횟수' 조각도 찾히게)
   - 분쟁사례: 민원내용·쟁점 / 처리결과·소비자 유의사항
   - 금융위 5세대 실손 Q&A(PDF): 질문 하나(chunk_type=qa, article=Q2). A4 가로 한 쪽에 원문 2쪽이 좌우로 붙어 있어
     좌우를 나눠 읽고, page_pdf는 PDF 쪽, page_printed는 바닥의 인쇄 쪽(예: '9-10')이다. 아래 chunk_fsc_qa() 참고
@@ -46,6 +48,7 @@ class Rule:
     level: int = 2
     prefix: str | None = None  # level 1일 때 아래 항목 표시 앞에 붙일 짧은 표시. 예: '3.' → '3. ㈏'
     last: bool = False    # 이 제목 뒤로는 더 자르지 않는다(관련 규정 안의 '1. 2.' 목록을 제목으로 읽지 않게)
+    keep: bool = False    # 짧아도 앞뒤와 합치지 않는다(심평원 고시의 '2. 비급여' 한 줄)
     regex: re.Pattern = field(init=False)
 
     def __post_init__(self):
@@ -78,6 +81,14 @@ FSS_PR = [
 MOHW_QA = [Rule(r"^(Q\d+)\.", "{1}")]
 MOHW_PR = [Rule(r"^\[붙임\]\s*(.+)$", "붙임 {1}", 1)]
 FSS_CASE = [Rule(r"^▣\s*(.+)$", "{1}")]
+# 심평원 고시는 '1. … 요양급여함.' 아래 가.~마. 항목이 있고, '2. 상기 1.에 해당하지 않는 경우 비급여'가 따로 온다.
+# 항목 표시는 짧은 이름만 쓴다('1. 나. 급여횟수'). 가.~마. 안의 1)·가)·(1) 목록은 자르지 않는다.
+HIRA_MRI = [
+    Rule(r"^2\.\s*상기 1\.에 해당하지 않는", "2. 비급여", 1, prefix="2.", keep=True),
+    Rule(r"^(\d)\.\s", "{1}.", 1, prefix="{1}."),
+    Rule(r"^([가-마])\.\s*(급여대상|급여횟수|산정기준)", "{1}. {2}"),
+    Rule(r"^([가-마])\.\s*「본인일부부담금 산정특례", "{1}. 산정특례"),
+]
 
 # 문서 id 앞부분 → (자르는 규칙, 조각 종류, 문단을 길이로 묶을지, 상위 제목 없이 쓸 기본 표시)
 STYLES = {
@@ -87,8 +98,10 @@ STYLES = {
     "MOHW_MANUAL_QA_": (MOHW_QA, "qa", False, None),
     "MOHW_MANUAL_PR_": (MOHW_PR, "text", True, "본문"),
     "FSS_CASE_": (FSS_CASE, "text", False, None),
+    "HIRA_MRI_": (HIRA_MRI, "text", False, None),
 }
-SKIP_LINE = re.compile(r"^(출처|등록일|첨부|담당부서)\s*:")
+TITLE_EVERY = ("HIRA_MRI_",)  # 문서 제목 줄을 모든 조각 앞에 붙이는 문서
+SKIP_LINE = re.compile(r"^(출처|등록일|첨부|담당부서)\s*:|^-\s*(아\s*래|다\s*음)\s*-$")  # 심평원 고시의 '- 아 래 -'는 조각에서 뺀다
 
 
 @dataclass
@@ -97,6 +110,7 @@ class Block:
     parent: str | None        # 상위 제목 줄(원문 그대로)
     lines: list[str] = field(default_factory=list)
     heading: bool = False     # 상위 제목(level 1)으로 시작한 덩어리
+    keep: bool = False        # 짧아도 합치지 않는 덩어리
 
     @property
     def body(self) -> str:
@@ -127,7 +141,7 @@ def split_blocks(lines: list[str], rules: list[Rule], default_label: str | None)
             if rule.level == 1:
                 parent_line = line
                 parent_prefix = fmt(rule.prefix) if rule.prefix is not None else label
-                blocks.append(Block(label, None, [line], heading=True))
+                blocks.append(Block(label, None, [line], heading=True, keep=rule.keep))
             else:
                 full = f"{parent_prefix} {label}".strip() if parent_prefix else label
                 blocks.append(Block(full, parent_line, [line]))
@@ -154,7 +168,7 @@ def merge_small(blocks: list[Block]) -> list[Block]:
             label = b.label if under else _join_labels(carry.label, b.label)
             b = Block(label, None if under else b.parent, carry.lines + b.lines)
             carry = None
-        if (b.heading and len(b.lines) == 1) or len(b.body) < MIN_CHARS:
+        if not b.keep and ((b.heading and len(b.lines) == 1) or len(b.body) < MIN_CHARS):
             carry = b
             continue
         out.append(b)
@@ -212,7 +226,10 @@ def chunk_document(doc: SourceDoc) -> list[Chunk]:
     else:
         head_lines = head  # 기준·보도자료의 문서 제목 줄
         blocks = pack_paragraphs(blocks) if pack else merge_small(blocks)
-        if head and blocks and chunk_type != "qa":
+        if doc.doc_id.startswith(TITLE_EVERY):
+            head_lines = head[:1]  # 고시 제목만 모든 조각에, 고시 번호·시행일 줄은 첫 조각에만
+            blocks[0].lines = head[1:] + blocks[0].lines
+        elif head and blocks and chunk_type != "qa":
             # 문서 제목은 첫 조각에만 붙인다
             blocks[0].lines = head + blocks[0].lines
             head_lines = []

@@ -34,7 +34,7 @@ Streamlit 화면은 비상용으로 그대로 둬요.
 ## 변경 이력
 | 날짜 | 내용 | PR |
 |---|---|---|
-| 2026-10-28 | 화면: Svelte 화면(web/, Vite). 증권 PDF 읽기·상품명·담보, 진료 정보(영수증 칸 기본값·피로 확인·같은 날 치료·이전 치료), 새 판 약관 가져오기(진행 단계), 계산서 모양 답변(낸 진료비 → 공제 → 한도 → 예상 금액)과 3층·근거. API 추가: POST /api/certificate/form(양식 → 증권 + 판 고르기, 담보 한도 규칙은 app/core.py form_coverages로 Streamlit과 같이 씀), 답변에 breakdown(계산 코드 값의 뺄셈), auto_item_billing | [#42](https://github.com/JJW000719/LG-CNS-KG-Project-2/pull/42) |
+| 2026-10-28 | 화면: Svelte 화면(web/, Vite). 증권 PDF 읽기·상품명·담보, 진료 정보(영수증 칸 기본값·피로 확인·같은 날 치료·이전 치료), 새 판 약관 가져오기(진행 단계), 계산서 모양 답변(낸 진료비 → 공제 → 한도 → 예상 금액)과 3층·근거. API 추가: POST /api/certificate/form(양식 → 증권 + 판 고르기, 담보 한도 규칙은 app/core.py form_coverages로 Streamlit과 같이 씀), 답변에 breakdown(계산 코드 값의 뺄셈), auto_item_billing | [#43](https://github.com/JJW000719/LG-CNS-KG-Project-2/pull/43) |
 | 2026-10-28 | API 서버(api/, FastAPI): 판 목록·코드표·예시 30문항, 증권 PDF 읽기, 판 고르기(목록에 없는 판이면 가져올 판 이름), 양식 도움말(영수증 칸·피로 신호), 3층 답변(서버에서도 개인정보 가림, 보류 판 문구·근거 요약 포함), 새 판 약관 가져오기(뒤에서 돌리고 job_id로 진행 단계, 한 번에 하나). Streamlit 화면과 같은 규칙을 쓰도록 공용 로직을 app/core.py로 옮김(화면 동작은 그대로). 테스트 api/test_api.py | [#41](https://github.com/JJW000719/LG-CNS-KG-Project-2/pull/41) |
 | 2026-10-28 | 화면: 금액 보류된 새 판(rules/draft.py version_state='held')이면 금액 상태를 '금액 보류 (새 판 계산 규칙 확인 중)'으로, ①층은 LLM 문장 대신 보류 안내(근거 조항은 그대로). 보류 안내 문장을 '기존 판과 다름' 대신 '자동 확인에서 사람이 봐야 할 줄'로(26.05판은 쪽 간격만 애매해 걸림) | (main 직접 반영) |
 | 2026-10-27 | 화면: 사이드바의 '검색·LLM 답변 사용' 스위치를 접힌 '개발용 설정' 안으로 옮김(기본 켜짐 그대로). 끄면 사이드바에 '규칙표 계산만으로 답해요' 경고 | (main 직접 반영) |

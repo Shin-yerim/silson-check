@@ -19,6 +19,11 @@ _LIMIT = re.compile(r"보상하지|보장하지|제외|이내|한정|제한|초�
 _EXCEPTION = re.compile(r"예외|특수한 사정|미충족.*검토")
 _BACKGROUND = re.compile(r"분쟁 개요|분쟁의 배경|민원내용|쟁점")
 _ARTICLE_NO = re.compile(r"^\s*제\s*(\d+)\s*조(?:\s*의\s*(\d+))?")
+# 용어 정의 조항은 지급 제한이 아니다(10/29 Q12: 제2조 정의 표의 '…도수치료를 하는 경우에 한함'이 제한 조건이 됐다)
+_DEFINITION = re.compile(r"용어의\s*정의")
+# 지급 제한 문장: 보상·보장하지 않는다고 말하거나, '경우에 한'이 보상·보장·지급·인정과 한 문장에 있을 때만
+_PAYMENT_LIMIT = re.compile(r"보상하지|보장하지|경우에\s*한[^.!?\n]*(보상|보장|지급|인정)"
+                            r"|(보상|보장|지급|인정)[^.!?\n]*경우에\s*한")
 
 
 @dataclass
@@ -175,7 +180,9 @@ def judge_restrictions(ui: UserInput, calc: CalcResult | None, chunks: list[Chun
             return
         # 정부 안내의 개인적 필요 분류(비급여)에는 급여 인정 횟수의 예외(수술·골절 시 연 24회)가 적용되지 않는다
         # (10/28 Q15·Q23: 근거 원문 속 횟수 예외가 그대로 붙음). 치료 목적 확인은 이 판단의 질문이 맡는다.
-        exceptions = [] if kind == "treatment_purpose" else [
+        # 금감원 '특수한 사정'은 판단기준 일부를 미충족했을 때의 예외라, 충족 여부를 정하지 않은 임상 조건에는 붙이지 않는다
+        # (10/29 실제 30문항: 기준 초과가 없는 체외충격파 답 6건에 '위 예외 조건에 해당한다고 확인받았나요?'가 붙었다)
+        exceptions = [] if kind in ("treatment_purpose", "clinical_condition") else [
             c for c in chunks if _EXCEPTION.search(c.text)
             and any(_same_clause(c, a) or (a.layer == c.layer == "notice") for a in ev)]
         conditions = dict(base, coverage=calc.coverage,
@@ -231,7 +238,13 @@ def judge_restrictions(ui: UserInput, calc: CalcResult | None, chunks: list[Chun
     if "ASK_IMPROVEMENT" in calc.ask_back:
         rows = [r for r in used if r.param == "review_block_count"]
         ev = [ch for ch in chunks if any(row_at(ch, r) for r in rows)]
-        add("needs_info", "improvement", "증상 개선 확인이 필요한 회차예요. 확인 여부가 입력되지 않아 기준 미충족으로 판단하지 않았어요.",
+        text = "증상 개선 확인이 필요한 회차예요. 확인 여부가 입력되지 않아 기준 미충족으로 판단하지 않았어요."
+        # 규칙 원문과, 계산이 확인된 경우로 금액을 냈다는 점을 밝힌다(10/29 Q08·Q22: '확인이 없으면 보상 안 됨'이 빠졌다)
+        quoted = next((r for r in rows if r.evidence.quote and any(row_at(ch, r) for ch in ev)), None)
+        if quoted is not None and calc.amount_status == "computed":
+            text += (f" 약관은 '{quoted.evidence.quote}'라고 정해요. 위 예상 금액은 증상 개선이 확인된 경우의 금액이고, "
+                     f"확인되지 않으면 이번 회차는 약관상 보상되지 않아요.")
+        add("needs_info", "improvement", text,
             ev, {"ask_back": "ASK_IMPROVEMENT", "improvement_confirmed": None}, rows, ["POLICY_REVIEW_10"])
 
     # 계산기가 감지한 같은 회차 다수 부위 제한. '적용' 경고만으로는 확정하지 않는다.
@@ -240,7 +253,16 @@ def judge_restrictions(ui: UserInput, calc: CalcResult | None, chunks: list[Chun
         rows = [r for r in used if r.param == "same_session_one_part" and r.value]
         ev = [ch for ch in chunks if any(row_at(ch, r) for r in rows)]
         if "FSS_ESWT_SAME_SESSION" in calc.warnings:
-            add("confirmed", "public_session_limit", "이번 회차에 여러 부위가 입력됐어요. 공식 기준은 같은 회차에 한 부위 의료비만 인정해요.",
+            text = "이번 회차에 여러 부위가 입력됐어요. 공식 기준은 같은 회차에 한 부위 의료비만 인정해요."
+            # 부위별 횟수 규칙의 원문이 근거 조각에 있으면 함께 밝힌다. 어느 부위로 인정하는지는 원문에 없어 단정하지 않는다(10/29 Q11)
+            part = next((r for r in used if r.param == "part_annual_count" and r.evidence.quote
+                         and any(row_at(ch, r) for ch in chunks)), None)
+            if part is not None and ev:  # 같은 회차 규칙 자체의 원문이 없으면 부위 원문만으로 판정을 만들지 않는다
+                text += (f" 부위별 횟수는 원문의 '{part.evidence.quote}' 기준이라 부위마다 따로 세요. 원문은 1개 부위 의료비만 "
+                         f"인정한다고만 적고 있어, 어느 부위의 의료비로 인정할지는 이 서비스가 확인할 수 없어요.")
+                rows = rows + [part]
+                ev = ev + [ch for ch in chunks if row_at(ch, part)]
+            add("confirmed", "public_session_limit", text,
                 ev, {"body_parts": sorted(parts), "session": str(v.visit_date)}, rows, ["FSS_ESWT_SAME_SESSION"])
 
     if "FSS_ESWT_WEEKLY" in calc.warnings and v.visit_date and ui.history is not None:
@@ -292,10 +314,12 @@ def judge_restrictions(ui: UserInput, calc: CalcResult | None, chunks: list[Chun
 
     # 의학적 조건은 존재를 안내할 수 있지만 미입력 검사/진단을 '없음'으로 바꾸지 않는다.
     # 약관상 보상 제외가 확정됐으면 공개 기준의 임상 조건은 그 결론을 바꾸지 못해 묻지 않는다(10/28 Q14).
+    # 정부 안내의 개인적 필요 분류(실손 미적용)도 같다. 치료 목적은 treatment_purpose 질문이 묻는다(10/29 Q15·Q23).
+    personal_need = calc.reason == "NC_PERSONAL_NONBENEFIT"
     for ch in chunks:
         if ch.layer == "fss_case" or _BACKGROUND.search(ch.article or ""):
             continue
-        if policy_excluded and ch.layer != "policy":
+        if (policy_excluded or personal_need) and ch.layer != "policy":
             continue
         if ch.layer != "policy" and re.search(r"객관적.*검사|치료대상\(적응증\)|치료 금지대상\(금기증\)", ch.text):
             add("needs_info", "clinical_condition", "공식 문서의 의학적 적용 조건은 아래 원문과 같아요. 현재 입력만으로 충족 여부를 확정하지 않았어요.",
@@ -304,10 +328,11 @@ def judge_restrictions(ui: UserInput, calc: CalcResult | None, chunks: list[Chun
         # 계산이 이미 보상 안 됨(not_covered)으로 정했으면 '지급 제외를 확정하지 않았어요'는 그 결론과 모순된다
         # (10/28 Q15·Q23: '실손이 적용되지 않아요' 바로 아래에 붙음). 다른 계산 상태에서는 그대로 묻는다.
         elif (calc.amount_status != "not_covered"
+              and not _DEFINITION.search(ch.article or "")
               and any(_norm(TREATMENT_LABELS.get(it.treatment, "").split(" (")[0]) in _norm(sentence)
                   for it in v.all_items() if it.treatment
                   for sentence in re.split(r"[.!?\n]", ch.text)
-                  if re.search(r"보상하지|보장하지|경우에 한", sentence))
+                  if _PAYMENT_LIMIT.search(sentence))
               and not any(ch.chunk_id == e.chunk_id for f in report.findings for e in f.evidence)
               and not any(row_at(ch, r) for r in used)):
             add("needs_info", "document_condition", "검색한 제한 조건의 적용 여부는 추가 확인이 필요해요. 원문만으로 지급 제외를 확정하지 않았어요.",

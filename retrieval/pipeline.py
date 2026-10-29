@@ -36,7 +36,7 @@ if str(ROOT) not in sys.path:
 
 from schemas import (  # noqa: E402
     AMOUNT_STATUS_LABELS, ASK_TEMPLATES, BODY_PART_LABELS, CAUSE_LABELS, COVERAGE_LABELS, DISEASE_LABELS, DOC_LAYER_LABELS,
-    REASON_INFO, SEVERITY_LABELS, TREATMENT_LABELS, WARNING_INFO, Answer, AnswerDraft, AnswerLayer, pages_overlap,
+    REASON_INFO, SEVERITY_LABELS, TREATMENT_LABELS, WARNING_INFO, Answer, AnswerDraft, AnswerLayer, VisitItem, pages_overlap,
     CalcInput, CalcResult, Citation, CounterStatus, DiseaseCode, Evidence, ExperimentConfig, PolicyVersion,
     RetrievedChunk, SearchScope, SourceDoc, Usage, UserInput, VersionPick, ask_back_text, load_rule_table,
 )
@@ -465,6 +465,64 @@ def deductible_guidance(calc: CalcResult, user_input: UserInput | None, doc_id: 
             [citation_from_evidence(fixed[0].evidence)])
 
 
+def cap_within_text(calc: CalcResult, user_input: UserInput | None, rules) -> str | None:
+    """계산에 쓴 통원 1회·1일 한도 규칙이 있고 금액이 그 한도 안이면 그 사실을 한 줄로(한도가 걸린 경우는 formula_text가 말한다).
+
+    10/29 Q01·Q02·Q10: '통원 1일당 20만 원 한도 안'이 빠졌다. 한도 값은 규칙표 값, SUM_INSURED면 증권 담보의 통원 가입금액만 쓴다.
+    """
+    if calc.amount_status != "computed" or calc.amount_krw is None or "POLICY_VISIT_CAP" in calc.warnings:
+        return None
+    row = next((r for r in rules if r.rule_id in calc.rule_ids and r.param in ("cap_per_day_krw", "cap_per_visit_krw")), None)
+    if row is None:
+        return None
+    cap = row.value
+    if cap == "SUM_INSURED":
+        cert = user_input.certificate if user_input else None
+        item = next((c for c in (cert.coverages or []) if c.code == calc.coverage), None) if cert else None
+        cap = item.outpatient_cap_krw if item else None
+    if isinstance(cap, bool) or not isinstance(cap, int) or calc.amount_krw > cap:
+        return None
+    label = "통원 1일당 한도" if row.param == "cap_per_day_krw" else "통원 1회당 한도"
+    text = f"보상할 금액 {calc.amount_krw:,}원은 {label} {cap:,}원 안이라 한도로 줄이지 않았어요."
+    # 통원 횟수 한도 규칙을 계산에 썼으면 원문으로 함께 밝힌다(10/29 Q10 '연 100회 한도'가 빠졌다)
+    visits = next((r for r in rules if r.rule_id in calc.rule_ids and r.param == "annual_visit_limit" and r.evidence.quote), None)
+    if visits is not None:
+        text += f" 약관의 통원 횟수 한도는 '{visits.evidence.quote}'예요."
+    return text
+
+
+_SAME_DAY_CLAUSE_RE = re.compile(r"2종류\s*이상의\s*치료를\s*받거나\s*동일한\s*치료를\s*2회\s*이상\s*받는\s*경우\s*각\s*치료행위를\s*1회로")
+
+
+def same_day_guidance(calc: CalcResult, user_input: UserInput | None, doc_id: str | None) -> tuple[str, list[Citation]]:
+    """같은 날 치료 항목이 둘 이상이면, 그 판·담보 약관의 '각 치료행위를 1회로 보고 각각 공제' 조항 원문을 그대로 안내한다.
+
+    10/29 Q11: 어깨·발목 체외충격파를 같은 날 받았는데 '치료마다 공제·한도' 설명이 없었다(LLM 문장은 주장 분해 실패로 빠짐).
+    계산(rules/calc.py)은 이 규칙을 코드로 적용하지만 규칙표에 줄이 없어, 근거는 약관 원문 줄로만 댄다.
+    - 계산 담보가 정해지고 조항 제목이 그 담보를 가리켜야 한다(chunk_coverages). 보상 안 됨·범위 밖이면 쓰지 않는다
+    - 그 줄에 이번 항목의 치료 이름(코드표 용어)이 모두 있어야 한다. 원문 줄은 고쳐 쓰지 않는다
+    """
+    if user_input is None or not doc_id or not calc.coverage or calc.amount_status not in ("computed", "needs_input"):
+        return "", []
+    items = user_input.visit.all_items()
+    if len(items) < 2 or any(not it.treatment for it in items):
+        return "", []
+    generation = next((v.generation for v in load_versions() if v.doc_id == doc_id), None)
+    names = {it.treatment: treatment_terms(it.treatment, generation) for it in items}
+    for chunk in load_chunks():
+        if chunk.layer != "policy" or chunk.doc_id != doc_id or calc.coverage not in chunk_coverages(chunk, doc_id):
+            continue
+        for span in source_spans(chunk.text, chunk.chunk_id):
+            line = span["text"].strip()
+            if _SAME_DAY_CLAUSE_RE.search(line) and all(any(_compact(t) in _compact(line) for t in terms)
+                                                        for terms in names.values()):
+                return (f"같은 날 여러 치료를 받은 경우 약관은 이렇게 정해요: “{line}”",
+                        [Citation(doc_id=chunk.doc_id, page_pdf=chunk.page_pdf, page_pdf_end=chunk.page_pdf_end,
+                                  page_printed=chunk.page_printed, article=chunk.article,
+                                  quote=line if len(line) <= 200 else None, layer="policy", chunk_id=chunk.chunk_id)])
+    return "", []
+
+
 def amount_text(calc: CalcResult, user_input: UserInput | None = None, fatigue_alt: CalcResult | None = None) -> str:
     """① 금액 문장. fatigue_alt(단순 피로 확인 전, 단순 피로로 둔 calculate() 결과)가 있으면 금액을 조건으로 말한다."""
     rules = load_rules()
@@ -480,6 +538,9 @@ def amount_text(calc: CalcResult, user_input: UserInput | None = None, fatigue_a
             explained = formula_text(calc, rules, user_input.visit if user_input else None)
             if explained:
                 lines.append(explained)
+        within = cap_within_text(calc, user_input, rules)
+        if within:
+            lines.append(within)
     elif calc.reason:
         lines.append(REASON_INFO[calc.reason][1])
     elif calc.amount_status == "needs_input":
@@ -493,6 +554,24 @@ def amount_text(calc: CalcResult, user_input: UserInput | None = None, fatigue_a
         lines.append(note)
     lines += [WARNING_INFO[w][1] for w in calc.warnings if WARNING_INFO[w][0] == "policy"]
     return "\n".join(lines)
+
+
+def managed_before_text(user_input: UserInput | None) -> str | None:
+    """도수치료 진료일이 관리급여 시행일(규칙표 복지부 줄의 visit_from) 전이면 그 기준을 쓰지 않았다는 점을 밝힌다.
+
+    10/29 Q07: 6/15 도수치료에 '7/1 전 진료라 관리급여와 무관'이 빠졌다. 날짜는 코드에 쓰지 않고 규칙표에서 읽는다.
+    """
+    from rules.calc import MANAGED_DOSU_GROUP
+    if user_input is None or user_input.visit.visit_date is None:
+        return None
+    items = user_input.visit.all_items()
+    if not items or any(it.treatment != "manual_therapy" for it in items):
+        return None
+    days = [r.visit_from for r in load_rules() if r.counter_group == MANAGED_DOSU_GROUP and r.visit_from]
+    if not days or user_input.visit.visit_date >= min(days):
+        return None
+    return (f"{CODEBOOK_PREFIX}진료일({user_input.visit.visit_date})이 도수치료 관리급여 시행일({min(days)}) 전이라 "
+            f"관리급여 기준은 적용하지 않았어요.")
 
 
 def public_warning_text(calc: CalcResult) -> str:
@@ -805,6 +884,25 @@ def _body(sentence: str) -> str:
     return _PAGE_PAREN_RE.sub("", _MARKER_RE.sub("", sentence)).strip()
 
 
+# 판단·결정의 주체를 단정하는 말('판단은 보험사에서 이루어집니다', '병원이 결정합니다'). 주체와 판단 행위가 원문에 함께 있어야 한다
+_ACTOR = r"보험\s*회?사|병원|의사|의료\s*기관|금감원|금융감독원|복지부|보건복지부|정부|심평원"
+_DECISION = r"판단|결정|판정|심사|분류"
+_AUTHORITY_RES = (
+    re.compile(rf"(?P<act>{_DECISION})(?:은|는|이|가|도)\s+(?:[^.,\s]+\s+){{0,2}}?(?P<who>{_ACTOR})\S*?\s*"
+               r"(?:에서|가|이|께서)?\s*(?:이루어|내리|내립|하므로|합니다|해요|하며|한다|결정|담당|맡)"),
+    re.compile(rf"(?P<who>{_ACTOR})\S*\s*(?:에서|가|이|께서)\s*[^.,]{{0,12}}?(?P<act>{_DECISION})(?:합니다|해요|하며|하므로|한다|을|를|이|하)"),
+)
+
+
+def authority_claim(body: str):
+    """판단 주체 단정이면 (판단 행위, 주체) 표현, 아니면 None."""
+    for rx in _AUTHORITY_RES:
+        m = rx.search(body)
+        if m:
+            return m["act"], re.sub(r"\s+", "", m["who"])
+    return None
+
+
 def is_claim(body: str) -> bool:
     """사실 주장인지. 판단 보류·확인 안내('…확인할 수 없습니다', '추가 확인이 필요합니다')만 아니다.
     마지막 절이 보류이고, 앞 절에 판단 내용이 없고, 보장·거절 단정과 출처 주장이 없어야 한다.
@@ -813,6 +911,8 @@ def is_claim(body: str) -> bool:
     근거가 계산·안내 문장(calc_facts)에 있으면 남는다."""
     if payment_outcome(body):
         return True
+    if authority_claim(body):
+        return True  # '…판단은 보험사에서 이루어지므로, … 확인할 수 없습니다'(10/29 Q23)도 판단 주체를 단정한 주장이다
     if re.search(r"(증상.*(개선|호전)|병변.*호전|치료.*적정성).*(증명|확인).*(필요|요구)", body):
         return True  # 개선 확인 요구는 단순한 판단 보류가 아니다. 미래 안내도 근거를 확인한다.
     core = re.sub(r"^\s*(또한|특히)\s*,?\s*", "", _DEPENDENT_START_RE.sub("", body)).lstrip(" ,")  # '따라서,'의 '따라'는 판단 내용이 아님
@@ -921,10 +1021,15 @@ def label_only(body: str) -> bool:
 # ③의 대상 없는 판단 보류 문장. 무엇을 확인할 수 없는지 말하지 않는다(③ 고정 문구가 이미 심사·자문을 안내).
 # '보장 여부를 확정할 수 없습니다'·'치료 이력이 필요합니다'처럼 대상이 있는 문장은 남긴다.
 # '이와 관련된 사항/정보/내용/약관은 …'은 대상이 지시어뿐이다(B′ Q08·Q22·Q25). '보험사 심사와 관련된 사항은 …'은 남긴다
+# 10/29 실제 30문항: '이 서비스에서는 확인할 수 없는 부분입니다', '이와 관련하여 확인할 수 없는 사항이 있습니다',
+# '추가적인 정보가 필요할 경우, 해당 사항에 대한 확인이 필요합니다'(Q01·Q10·Q02)도 대상이 없다
 _VACUOUS_UNKNOWN_RE = re.compile(
     r"(?:(?:현재로서는|현재|지금은|아직|이번에는)\s*)?"
+    r"(?:(?:이\s*서비스에서는|이와\s*관련하여|이에\s*대해서는)\s*)?"
     r"(?:(?:이와|이에|이것과)\s*관련된\s*(?:사항|정보|내용|약관)\s*[은는이가]?\s*)?"
-    r"(?:확인할\s*수\s*없는\s*(?:사항|부분|내용|상태)(?:입니다|이에요|예요)|확인할\s*수\s*없습니다|확인이\s*어렵습니다)\.?")
+    r"(?:확인할\s*수\s*없는\s*(?:사항|부분|내용|상태)(?:입니다|이에요|예요|이\s*있습니다|이\s*있어요)"
+    r"|확인할\s*수\s*없습니다|확인이\s*어렵습니다"
+    r"|(?:추가적인\s*정보가\s*필요할\s*경우,?\s*)?(?:해당\s*사항에\s*대한\s*확인이\s*필요합니다|확인할\s*수\s*없습니다))\.?")
 
 
 def screen_claim(c: _Claim, retrieved: list[RetrievedChunk], chunk_map: dict, calc: CalcResult,
@@ -942,7 +1047,8 @@ def screen_claim(c: _Claim, retrieved: list[RetrievedChunk], chunk_map: dict, ca
     """
     if label_only(c.body):
         return "내용 없는 라벨"
-    if c.layer == "unknown" and _VACUOUS_UNKNOWN_RE.fullmatch(c.body.strip()):
+    # '또한, …'처럼 이어 주는 말로 시작해도 대상 없는 보류 문장이다(10/29 Q01: 앞 문장이 빠진 뒤 '또한'만 떼어져 남았다)
+    if c.layer == "unknown" and _VACUOUS_UNKNOWN_RE.fullmatch(_LEAD_RE.sub("", c.body.strip(), count=1)):
         return "대상 없는 판단 보류"
     fits = {"policy_amount": lambda ch: ch.layer == "policy" and ch.doc_id == doc_id
                                         and policy_chunk_applies(ch, calc, user_input, doc_id),
@@ -969,6 +1075,18 @@ def screen_claim(c: _Claim, retrieved: list[RetrievedChunk], chunk_map: dict, ca
         return "①③의 수치는 코드가"
     if needs_evidence and marked and not c.nums:
         return "근거 조항이 이번 진료에 맞지 않음"
+    # 보상 제외 결론의 계산 근거에 약관이 없으면(정부 안내 분류) 그 결론을 약관 내용으로 말하지 않는다
+    # (10/29 검증 A/B: Q23 '이는 약관에 명시된 내용으로, 7월 1일 이후 비급여 도수치료는 개인적 필요로…'를 검증 모델이 통과시켰다)
+    no_policy_basis = (calc.amount_status == "not_covered" and calc.evidence
+                       and not any((d := load_documents().get(e.doc_id)) is not None and d.layer == "policy"
+                                   for e in calc.evidence))
+    if c.layer == "policy_amount" and c.claim and no_policy_basis and _POLICY_ATTR_RE.search(body):
+        return "정부 안내 분류를 약관 내용으로 씀"
+    # '약관'이라는 말이 없어도 그 보상 제외 결론을 약관 조각 인용으로 단정하면 같은 혼동이다
+    # (10/29 최종 실행 Q15: '이번 도수치료는 비급여로 진행되었기 때문에 실손의료보험에서 보장되지 않습니다. [약관 3대비급여 표]')
+    if (c.layer == "policy_amount" and c.claim and no_policy_basis and "deny" in coverage_claims(body)
+            and any(retrieved[n - 1].layer == "policy" for n in c.nums)):
+        return "정부 안내 분류를 약관 근거로 인용"
     if needs_evidence and not marked and not c.unmarked:
         return "문장 근거 없음"
     cited = [chunk_map[retrieved[n - 1].chunk_id] for n in c.nums]
@@ -1544,6 +1662,13 @@ def _support_reason(body: str, quote: str, context: dict) -> str | None:
                           ("명확한 기준이 없", ("모호", "명확"))):
         if _compact(term) in _compact(body) and not any(a in q for a in aliases):
             return f"주장 조건이 근거에 없음: {term}"
+    # '증상의 개선'·'증상 호전'처럼 낱말 사이에 조사가 있어도 같은 조건이다(10/29 Q22: 금감원 ㈏ 조각을 인용해
+    # '이러한 경우, 보상 여부는 증상의 개선 확인이 필요할 수 있습니다'가 통과했다. 그 원문에는 증상 개선이 없다)
+    if re.search(r"증상\S{0,2}\s*(개선|호전)|병변\S{0,2}\s*호전", body) and not re.search(r"증상\S{0,2}(개선|호전)|병변\S{0,2}호전", q):
+        return "주장 조건이 근거에 없음: 증상 개선"
+    authority = authority_claim(body)
+    if authority and not (authority[0] in q and authority[1].replace("회사", "사") in q.replace("회사", "사")):
+        return "판단 주체가 근거에 없음"
     named = {t for t in _TREATMENT_WORDS if t in _compact(body)}
     quoted = {t for t in _TREATMENT_WORDS if t in q}
     if named and quoted and not named & quoted:
@@ -1552,7 +1677,8 @@ def _support_reason(body: str, quote: str, context: dict) -> str | None:
             ("관리급여" in body and re.search(r"전환|시행|적용", body) and "관리급여" not in q)):
         return "제도 변경 주장이 근거에 없음"
     # 개선 확인의 미래 회차를 현재 의무로 쓰지 않는다. 숫자는 기존 CounterStatus에서만 가져온다.
-    current_requirement = re.search(r"증명|확인.*필요|필요.*확인", body)
+    # '…증상의 개선 여부에 따라 판단됩니다'도 지금의 조건을 말한다(10/29 Q21: 2회째 진료에 11회째부터의 조건을 승인했다)
+    current_requirement = re.search(r"증명|확인.*필요|필요.*확인|따라\s*(?:판단|결정|달라)", body)
     review_quote = re.search(r"이후.*(증상|병변)|증상.*(개선|호전)", quote, re.S)
     future = re.search(r"향후|앞으로|이후|부터|일반적으로|참고로", body)
     if current_requirement and review_quote and not future:
@@ -1615,6 +1741,11 @@ def _check_proofs(c: _Claim, atoms: list[AtomProof], item: dict, context: dict,
             reason = _quantity_reason(part, [s["text"] for s in selected])
             if reason:
                 return reason
+            # ②에서 실손의 지급 결과를 말하면 인용 구간에도 실손 이야기가 있어야 한다(10/29 Q24: 복지부 '병원이 급여로
+            # 청구할 수 없음'에서 '실손보험에서도 보장되지 않을 수 있습니다'를 추론했다)
+            if c.layer == "public_caution" and re.search(r"실손|실비", a.text) and payment_outcome(a.text) \
+                    and not any(re.search(r"실손|실비", s["text"]) for s in selected):
+                return "실손 결과가 인용 원문에 없음"
             for s in selected:
                 part = _Claim(c.layer, c.para, c.sentence)
                 part.body, part.nums, part.unmarked = a.text, [n for n in c.nums
@@ -1763,11 +1894,156 @@ def _applicability_reason(body: str, spans: list[dict], context: dict, chunk_map
             if not (re.search(r"수술|골절", body) and re.search(r"관절\s*구축|강직", body)
                     and re.search(r"의사|의학적\s*판단", body)):
                 return "예외 인정 조건이 문장에서 누락"
+        if _conditional_count_missing(body, ch.text):
+            return "예외 인정 조건이 문장에서 누락"
     return None
 
 
+# 원문의 조건부 횟수: '…(조건)… 경우(에는) … N회'. 10/29 Q12: 복지부 Q&A Q11은 '수술 또는 골절 등으로 인한 … 경우 … 총 24회'라
+# '수술이나 골절'만 보던 점검을 지나쳐 '의사의 판단에 따라 최대 24회'가 조건 없이 남았다
+_CONDITIONAL_COUNT_RE = re.compile(r"(?P<cond>[^.()\n]{4,120}?)\s*(?:경우|때)(?:에는|에)?[^.()\n]{0,40}?(?P<n>\d+)\s*회")
+_COND_PARTICLE_RE = re.compile(r"(이나|으로|에서|이라|의|이|가|을|를|은|는|과|와|도|로)$")
+_COND_GENERIC = {"등", "인한", "또는", "있는", "뚜렷한", "소견", "경우", "인정", "연간", "최대", "예외적", "예외적으로", "따라"}
+
+
+def _conditional_count_missing(body: str, source: str) -> bool:
+    """문장이 원문의 조건부 횟수(N회)를 말하면서 그 조건의 핵심어를 두 개 이상(핵심어가 하나뿐이면 그것) 담지 않았는지."""
+    compact_body = _compact(body)
+    for m in _CONDITIONAL_COUNT_RE.finditer(source):
+        if f"{m['n']}회" not in compact_body:
+            continue
+        cond = re.split(r"\d+\s*회[^,]*,|되며\s*,|하며\s*,|이며\s*,|[*:]", m["cond"])[-1]
+        terms = list(dict.fromkeys(t for w in re.findall(r"[가-힣]{2,}", cond)
+                                   if len(t := _COND_PARTICLE_RE.sub("", w)) >= 2 and t not in _COND_GENERIC))
+        if terms and sum(t in compact_body for t in terms) < min(2, len(terms)):
+            return True
+    return False
+
+
+# ---- 결정적 검증: 약관 제외 결론을 그대로 말하는 단순한 ① 문장 ----------------------------------------
+# 10/29 실제 기록: 계산이 약관 제외 규칙으로 not_covered를 냈고 그 규칙 원문이 든 조각을 인용한 맞는 문장(Q13·Q14·Q20)을
+# 검증 모델이 문장을 나눠 '계산 결과' 쪽을 contradicted로 판정해 지웠다. 같은 입력·프롬프트로도 판정이 바뀐다.
+# 아래 조건을 모두 만족하는 문장만 모델 대신 코드가 판정한다. 하나라도 어긋나면 기존 모델 검증으로 보낸다(통과시키지 않음).
+DETERMINISTIC_VERIFY = True
+_DET_DENY_RE = re.compile(r"보상하지\s*않|보장하지\s*않|보상되지\s*않|보장되지\s*않|보상\s*제외")
+# 숫자 날짜, 가능성, 조건, 예외, 외부 기준, 판단 주체, 미검증 조건이 있으면 단순한 결론이 아니다
+_DET_COMPLEX_RE = re.compile(
+    r"\d+\s*(?:월|일|년)|수\s*(?:도\s*)?있|경우|다면|라면|이면|으면|하면|만약|다만|단,|예외|제한"
+    r"|금감원|금융감독원|복지부|보건복지부|금융위|정부|안내|분쟁|사례|기준"
+    r"|적응증|금기증|치료\s*목적|증상|개선|호전|청구|병원|의사|보험\s*회?사|심사|의료자문|확인|가입|특약\s*미")
+_DET_COVERAGE_RES = (re.compile(r"비중증"), re.compile(r"(?<!비)중증"), re.compile(r"3대\s*비급여"),
+                     re.compile(r"질병\s*비급여"), re.compile(r"상해\s*비급여"), re.compile(r"특별약관\s*\d|특약\s*\d"))
+_RANGE_HO_RE = re.compile(r"(\d+)\s*[~∼-]\s*(\d+)\s*호")
+
+
+def deterministic_support(c: _Claim, retrieved: list[RetrievedChunk], chunk_map: dict, calc: CalcResult | None,
+                          context: dict) -> tuple[list[int], str] | None:
+    """코드가 지지를 확정할 수 있으면 (근거 번호, 뒷받침 글), 아니면 None(모델 검증으로). 근거 번호는 규칙 원문이 든 인용 조각,
+    뒷받침 글은 그 조각 안에 그대로 있는 계산 규칙의 원문(quote)이다.
+
+    1. 계산: not_covered이고 사유 코드가 있으며, 계산에 쓴 규칙(rule_ids) 중 verified 약관 제외 규칙(param excluded*)이 있다
+    2. 문장: ①의 사실 주장, 보상하지 않는다는 말이 있고 보장 단정이 없다. 금액·횟수·날짜·조건·가능성·외부 기준·판단 주체·
+       미검증 조건(_DET_COMPLEX_RE)이 없고 절은 둘 이하다
+    3. 근거: 이 문장이 인용한 같은 판 약관 조각 중 그 규칙의 근거 자리이면서 규칙 원문(quote)이 든 조각이 있다
+    4. 낱말: 문장의 치료·담보 용어, 'N세대', '제N조', '(N)', 'N호'가 그 조각(조항 이름·구역 포함)과 규칙에 맞는다.
+       규칙 원문에 '경우' 조건이 있으면 그 조건의 핵심어가 문장에 있어야 한다 — 조건을 뺀 일반화는 모델로
+    5. 기존 결정적 점검(_support_reason, 출처 주장)을 그 조각으로 다시 통과한다
+    """
+    if not DETERMINISTIC_VERIFY or calc is None or c.layer != "policy_amount" or not c.claim or not c.nums:
+        return None
+    if calc.amount_status != "not_covered" or not calc.reason or REASON_INFO[calc.reason][0] != "not_covered":
+        return None
+    doc_id = context.get("policy_doc_id")
+    rows = [r for r in load_rules() if r.rule_id in calc.rule_ids and r.layer == "policy" and r.status == "verified"
+            and r.param.startswith("excluded") and r.evidence.quote and doc_id in r.doc_ids]
+    body = c.body
+    if not rows or not doc_id or len(body) > 110 or len([x for x in _CLAUSE_SPLIT_RE.split(body) if x and x.strip()]) > 2:
+        return None
+    if not _DET_DENY_RE.search(body) or "affirm" in coverage_claims(body) or _DET_COMPLEX_RE.search(body):
+        return None
+    if _MONEY_RE.search(body) or _COUNT_QTY_RE.search(body) or authority_claim(body):
+        return None
+    from retrieval.restrictions import _contains
+    held, used_rows = [], []
+    for n in c.nums:
+        if not (1 <= n <= len(retrieved)) or retrieved[n - 1].chunk_id not in chunk_map:
+            continue
+        ch = chunk_map[retrieved[n - 1].chunk_id]
+        if ch.layer != "policy" or ch.doc_id != doc_id:
+            continue
+        hit = [r for r in rows if evidence_location_match(ch, r.evidence.model_copy(update={"doc_id": doc_id}))
+               and _contains(ch.text, r.evidence.quote)]
+        if hit:
+            held.append(n)
+            used_rows += hit
+    if not held:
+        return None
+    chunks = [chunk_map[retrieved[n - 1].chunk_id] for n in held]
+    where = _compact(" ".join(f"{ch.section or ''} {ch.article or ''} {ch.text}" for ch in chunks))
+    cbody = _compact(body)
+    generation = next((v.generation for v in load_versions() if v.doc_id == doc_id), None)
+    # 치료 용어는 계산이 적용한 규칙의 원문에 있어야 한다. 같은 조각의 다른 호(예: 체외충격파 진료에 17호 근골격계 이학요법)는
+    # 원문에는 있어도 계산이 뒷받침하지 않아 모델 검증으로 보낸다
+    applied = _compact(" ".join(r.evidence.quote for r in used_rows))
+    named = False
+    for code in TREATMENT_LABELS:
+        for t in treatment_terms(code, generation) + list(_TREATMENT_WORDS):
+            # '근골격계 이학요법치료'를 '근골격계 이학요법'으로 줄여 써도 같은 치료다
+            term = next((x for x in (_compact(t), _compact(t).removesuffix("치료")) if len(x) >= 2 and x in cbody), None)
+            if term:
+                named = True
+                if term not in where or term not in applied:
+                    return None
+    # 치료를 말한다면 이번 진료의 치료가 들어 있어야 한다(같은 조항의 다른 치료만 말한 문장은 이번 진료의 근거가 아님)
+    visit = context.get("structured_visit") or {}
+    own = [t for it in visit.get("items", []) if it.get("treatment")
+           for t in treatment_terms(it["treatment"], generation)]
+    if named and not any(_compact(t) in cbody for t in own):
+        return None
+    for rx in _DET_COVERAGE_RES:
+        if rx.search(body) and not rx.search(" ".join(f"{ch.section or ''} {ch.article or ''} {ch.text}" for ch in chunks)
+                                             .replace("특약", "특별약관")):
+            return None
+    for g in re.findall(r"(\d)\s*세대", body):
+        if int(g) != generation:
+            return None
+    numbers = {_article_no(ch.article) for ch in chunks}
+    for m in re.finditer(r"제\s*(\d+)\s*조(?:\s*의\s*(\d+))?", body):
+        if (m[1], m[2]) not in numbers:
+            return None
+    for m in re.finditer(r"\((\d+)\)", body):
+        if not any(f"({m[1]})" in _compact(ch.article) for ch in chunks):
+            return None
+    for m in re.finditer(r"(\d+)\s*호", body):
+        n = int(m[1])
+        named = {int(x) for r in used_rows for x in re.findall(r"(\d+)\s*호", r.evidence.article or "")}
+        ranges = [(int(a), int(b)) for ch in chunks for a, b in _RANGE_HO_RE.findall(ch.article or "")]
+        if not (n in named or (not named and any(a <= n <= b for a, b in ranges))):
+            return None
+    for r in used_rows:
+        if "경우" in r.evidence.quote and _conditional_terms_missing(body, r.evidence.quote.split("경우")[0]):
+            return None
+    quote = "\n".join(dict.fromkeys(r.evidence.quote for r in used_rows))
+    if _support_reason(body, quote, context) or _unsupported_source_claim(body, chunks):
+        return None
+    return held, quote
+
+
+def _conditional_terms_missing(body: str, cond: str) -> bool:
+    """조건 글의 핵심어(조사·일반어 뺀 두 글자 이상)를 문장이 두 개 이상(하나뿐이면 그것) 담지 않았는지."""
+    cbody = _compact(body)
+    terms = list(dict.fromkeys(t for w in re.findall(r"[가-힣]{2,}", cond)
+                               if len(t := _COND_PARTICLE_RE.sub("", w)) >= 2 and t not in _COND_GENERIC))
+    return bool(terms) and sum(t in cbody for t in terms) < min(2, len(terms))
+
+
+def _article_no(article: str | None) -> tuple | None:
+    m = re.match(r"^\s*제\s*(\d+)\s*조(?:\s*의\s*(\d+))?", article or "")
+    return (m[1], m[2]) if m else None
+
+
 def semantic_check(claims: list[_Claim], verifier, retrieved: list[RetrievedChunk], chunk_map: dict,
-                   context: dict) -> list[str]:
+                   context: dict, calc: CalcResult | None = None) -> list[str]:
     """결정적 점검을 통과한 사실 주장(①·②·③)을 의미 검증한다. supported가 아니면 뺀다. 검증 모델 오류·시간 초과·출력 오류,
     결과가 빠진 문장도 뺀다(Fail-Closed). 검증 모델의 글은 답변에 쓰지 않고 판정만 쓴다.
     출처마다 코드로 다시 확인한다: evidence는 근거 조각(check_quote), user_input·calc_result는 입력·계산 문장
@@ -1786,17 +2062,24 @@ def semantic_check(claims: list[_Claim], verifier, retrieved: list[RetrievedChun
         if _reference_only(c.body) and not c.verbatim_quote and prev and prev.layer == c.layer and prev.para == c.para:
             item["antecedent"] = prev.body
             item["antecedent_replaced_by_calculation"] = prev.reason in _CODE_RESTATED
-    verdicts: dict[int, ClaimVerdict] = {}
+    # 코드가 확정한 문장은 모델에 보내지 않는다. 판정 뒤의 공통 점검(필수 조건·출처 설명·추론 접속어)은 똑같이 거친다
+    det = {i: found for i, c in enumerate(targets)
+           if (found := deterministic_support(c, retrieved, chunk_map, calc, context)) is not None}
+    verdicts: dict[int, ClaimVerdict] = {
+        i: ClaimVerdict(id=i, verdict="supported", reason="결정적 검증: 계산 제외 규칙 원문과 일치", source="evidence",
+                        quote=quote)
+        for i, (nums, quote) in det.items()}
     failure = None
     try:
-        for v in verifier(items, context):
+        llm_items = [item for i, item in enumerate(items) if i not in det]
+        for v in (verifier(llm_items, context) if llm_items else []):
             v = ClaimVerdict.model_validate(v.model_dump() if isinstance(v, BaseModel) else v)
             if v.id in verdicts:
                 raise ValueError("같은 문장 ID의 중복 판정")
             verdicts[v.id] = v
     except Exception as e:  # noqa: BLE001  어떤 오류든 검증되지 않은 주장은 내보내지 않는다
         failure = f"{type(e).__name__}: {e}"[:200]
-        verdicts = {}
+        verdicts = {i: v for i, v in verdicts.items() if i in det}  # 모델 판정만 버린다(코드 판정은 모델과 무관)
         logger.warning("의미 검증 실패, 문장 %d개를 뺌: %s", len(targets), failure)
     dropped = []
     for i, c in enumerate(targets):
@@ -1805,6 +2088,9 @@ def semantic_check(claims: list[_Claim], verifier, retrieved: list[RetrievedChun
             c.reason = f"의미 검증 실패: {failure or '판정 없음'}"
         elif v.verdict != "supported":
             c.reason = v.reason if v.reason.startswith("의미 검증 실패:") else f"의미 검증 {v.verdict}: {v.reason}"
+        elif i in det:
+            c.nums = det[i][0]
+            c.provenance = [{"text": c.body, "source": "deterministic", "spans": [], "nums": det[i][0]}]
         elif v.atoms:
             c.reason = _check_proofs(c, v.atoms, items[i], context, retrieved, chunk_map)
         elif v.source == "evidence":
@@ -1826,6 +2112,11 @@ def semantic_check(claims: list[_Claim], verifier, retrieved: list[RetrievedChun
                 c.reason = "출처 설명이 가리키는 주장 없음"
             elif prev.reason and prev.reason not in _CODE_RESTATED:
                 c.reason = "출처 설명의 선행 주장이 검증되지 않음"
+            elif prev.reason in _CODE_RESTATED and c.layer == "policy_amount" \
+                    and not _cites_calculation_evidence(c, retrieved, chunk_map, context):
+                # 가리키는 앞 문장이 코드 금액 문장이면 출처는 계산이 쓴 약관 조항이어야 한다(10/29 Q15: 정부 안내 분류를
+                # '약관 제3조에서 확인할 수 있습니다'로 3대비급여 표에 연결해 통과했다)
+                c.reason = "출처 설명이 계산 근거 조항이 아님"
             else:
                 if v.atoms:
                     span_text = {s["id"]: s["text"] for e in items[i]["evidence"] for s in e["spans"]}
@@ -1846,6 +2137,14 @@ def semantic_check(claims: list[_Claim], verifier, retrieved: list[RetrievedChun
         if c.reason:
             dropped.append(f"[{c.reason}] {c.sentence}")
     return dropped
+
+
+def _cites_calculation_evidence(c: _Claim, retrieved: list[RetrievedChunk], chunk_map: dict, context: dict) -> bool:
+    """문장이 인용한 조각 중 계산이 실제로 쓴 약관 근거 조항(policy_evidence_match)이 있는지."""
+    evidence = [Evidence.model_validate(e) for e in context.get("calculation_evidence", [])]
+    return any(policy_evidence_match(chunk_map[retrieved[n - 1].chunk_id], e)
+               for n in c.nums if 1 <= n <= len(retrieved) and retrieved[n - 1].chunk_id in chunk_map
+               and retrieved[n - 1].layer == "policy" for e in evidence)
 
 
 def _reference_only(body: str) -> bool:
@@ -1904,6 +2203,44 @@ def general_manual_guidance(user_input: UserInput | None, retrieved: list[Retrie
         return "진료일을 몰라 선택된 공개 기준이 이번 진료에 적용되는지 확인할 수 없어요.", []
     return ("진료일을 몰라 이번 진료의 적용 여부와 실제 보험금 지급 여부는 확인할 수 없어요. "
             "아래는 선택된 정부 안내의 일반 기준 원문이에요.\n" + "\n".join(lines), _dedupe(citations))
+
+
+_COPAY_RATE_RE = re.compile(r"본인부담률\s*\d+\s*%")
+
+
+def managed_benefit_guidance(calc: CalcResult, user_input: UserInput | None, scope: SearchScope,
+                             chunk_map: dict) -> tuple[str, list[Citation]]:
+    """관리급여 도수치료(영수증 급여 칸)를 실손에서 어떻게 보는지 약관에 없어 금액을 계산하지 않은 경우(NCALC_MANAGED_UNCONFIRMED),
+    검색 범위 안의 복지부 안내에서 관리급여 본인부담률 줄과 개인적 필요 도수치료의 실손 미적용 줄을 원문 그대로 보여 준다.
+
+    10/29 Q12: 규칙표 요약은 '약관에 정해진 문장이 없음'과 횟수만 말해, 관리급여가 급여(본인부담 95%)라는 점과 개인적 필요
+    도수치료는 실손이 적용되지 않는다는 정부 안내가 빠졌다. 금액·지급 여부는 만들지 않는다. 진료일에 시행 중인 문서만 쓴다.
+    """
+    if (user_input is None or calc.reason != "NCALC_MANAGED_UNCONFIRMED" or user_input.visit.visit_date is None
+            or any(it.treatment != "manual_therapy" for it in user_input.visit.all_items())):
+        return "", []
+    day = user_input.visit.visit_date
+    kinds = (("본인부담률", lambda t: "관리급여" in t and _COPAY_RATE_RE.search(t)),
+             ("목적", lambda t: "개인적 필요에 의한 도수" in t and "실손" in t))
+    lines, citations, seen = [], [], set()
+    for ch in sorted(chunk_map.values(), key=lambda c: c.chunk_id):
+        doc = load_documents().get(ch.doc_id)
+        if (doc is None or doc.issuer != "보건복지부" or ch.doc_id not in scope.doc_ids_searched or ch.effective_from is None
+                or ch.effective_from > day or (ch.effective_to and day > ch.effective_to)):
+            continue
+        for span in source_spans(ch.text, ch.chunk_id):
+            kind = next((k for k, ok in kinds if k not in seen and ok(span["text"])), None)
+            if kind is None:
+                continue
+            seen.add(kind)
+            lines.append(f"정부 안내({ch.effective_from:%Y-%m-%d} 시행): “{span['text'].strip()}” "
+                         f"[{_doc_title(ch.doc_id)} · {_page_text(ch.doc_id, ch.page_pdf, ch.page_pdf_end, ch.page_printed)}"
+                         + (f" · {ch.article}" if ch.article else "") + "]")
+            citations.append(Citation(doc_id=ch.doc_id, page_pdf=ch.page_pdf, page_pdf_end=ch.page_pdf_end,
+                                      page_printed=ch.page_printed, article=ch.article, layer=ch.layer, chunk_id=ch.chunk_id))
+    if not lines:
+        return "", []
+    return "관리급여 도수치료에 관한 정부 안내 원문이에요. 실손 보상 금액은 이 원문으로 정하지 않았어요.\n" + "\n".join(lines), _dedupe(citations)
 
 
 QUOTE_MIN_CHARS = 12  # 공백을 뺀 글자 수. '보상합니다'처럼 짧은 말은 어느 조각에나 있어 뒷받침이 되지 않는다
@@ -2544,6 +2881,61 @@ def fatigue_note(user_input: UserInput, calc: CalcResult) -> tuple[str | None, l
     return (FATIGUE_UNCONFIRMED if signal.kind == "suggest" else FATIGUE_AMBIGUOUS), asks
 
 
+# 확인 전 조건(되묻기)이나 입력한 중증 여부에 따라 결과가 갈리는 경우, 조건마다 calculate()를 다시 불러 결과를 함께 보여 준다.
+#   10/29 실제 30문항: Q26 '산정특례(중증)이면 특약1, 아니면 특약2 제외', Q24 '비급여로 받으면 특약2 제외·개인적 필요',
+#   Q13 '산정특례 대상 질환이면 특약1 중증 3대비급여'가 빠졌다. 상태·금액은 원래 계산 그대로이고 문장은 계산 결과로만 만든다.
+_CHOICES = {
+    "ASK_SEVERITY": ("severity", (("severe", "산정특례 대상 질환(중증)이면"), ("non_severe", "산정특례 대상이 아니면(비중증)"))),
+    "ASK_BILLING_CATEGORY": ("billing_category", (("benefit", "영수증의 급여 칸이면"), ("nonbenefit", "영수증의 비급여 칸이면"))),
+}
+
+
+def _with_visit(calc_input: CalcInput, field: str, value: str) -> CalcInput:
+    v = calc_input.visit
+    items = [it.model_copy(update={field: value}) if field in VisitItem.model_fields and getattr(it, field) is None else it
+             for it in (v.items or [])]
+    visit = v.model_copy(update={field: value, "items": items if v.items is not None else None})
+    return calc_input.model_copy(update={"visit": visit})
+
+
+def _alternative_line(cond: str, alt: CalcResult) -> str | None:
+    label = COVERAGE_LABELS[alt.coverage].split(" (")[0] if alt.coverage else None
+    if alt.amount_status == "computed" and alt.amount_krw is not None:
+        return f"{cond} 약관상 예상 금액은 {alt.amount_krw:,}원이에요" + (f"({label})." if label else ".")
+    if alt.reason:
+        return f"{cond} {REASON_INFO[alt.reason][1]}."
+    if alt.amount_status == "needs_input" and label:
+        return f"{cond} {label}로 계산하는 진료예요. 금액은 필요한 정보를 받은 뒤 계산해요."
+    return None
+
+
+def choice_alternatives(calc_input: CalcInput, calc: CalcResult, rules) -> tuple[str | None, list[Evidence]]:
+    """조건별 결과 문장과 그 계산의 근거. 원래 결과와 같은 조건, 계산이 멈춘 조건은 뺀다. 갈릴 조건이 없으면 (None, [])."""
+    from rules.calc import CalcNotSupported, RuleTableError
+    options = [_CHOICES[a] for a in calc.ask_back if a in _CHOICES]
+    if calc.reason == "NC_GEN5_NONSEVERE_EXCLUDED" and calc_input.visit.severity == "non_severe":
+        options.append(("severity", (("severe", "산정특례 대상 질환(중증)이었다면"),)))  # 입력한 중증 여부가 결과를 가른다
+    lines, evidence = [], []
+    for field, values in options:
+        for value, cond in values:
+            if getattr(calc_input.visit, field) == value:
+                continue
+            try:
+                alt = calculate(_with_visit(calc_input, field, value), rules)
+            except (CalcNotSupported, RuleTableError):
+                continue
+            if (alt.amount_status, alt.amount_krw, alt.reason, alt.coverage) == (calc.amount_status, calc.amount_krw,
+                                                                                 calc.reason, calc.coverage):
+                continue
+            line = _alternative_line(cond, alt)
+            if line:
+                lines.append(line)
+                evidence += alt.evidence
+    if not lines:
+        return None, []
+    return "확인 전이거나 입력과 다른 조건이면 계산 결과가 이렇게 달라져요.\n" + "\n".join(lines), evidence
+
+
 def fatigue_conditional_text(calc: CalcResult, alt: CalcResult) -> str | None:
     """확인 전 금액 문장. 계산 결과(질환·통증 치료 가정)와 단순 피로 가정 결과를 둘 다 조건으로 말한다. 둘 다 calculate() 결과."""
     if calc.amount_status != "computed" or alt.amount_status != "not_covered":
@@ -2679,7 +3071,7 @@ def assemble_layers(draft: AnswerDraft | None, calc: CalcResult, retrieved: list
                 c.nums = list(dict.fromkeys(c.nums + calc_nums))
         dropped += semantic_check(all_claims, verifier, retrieved, chunk_map,
                                   _verifier_context(calc, user_input, scope.doc_id, condition_unconfirmed,
-                                                    calc_facts(calc, user_input, unknown_notes, fatigue_alt)))
+                                                    calc_facts(calc, user_input, unknown_notes, fatigue_alt)), calc=calc)
     for g in groups:
         dropped += drop_orphans(g)
     for g in groups:
@@ -2702,6 +3094,10 @@ def assemble_layers(draft: AnswerDraft | None, calc: CalcResult, retrieved: list
         calc_cites += [citation_from_evidence(e) for e in fatigue_alt.evidence]
     deductible_text, deductible_cites = deductible_guidance(calc, user_input, scope.doc_id)
     calc_cites += deductible_cites
+    same_day_text, same_day_cites = same_day_guidance(calc, user_input, scope.doc_id)
+    if same_day_text:
+        deductible_text = "\n".join(t for t in (deductible_text, same_day_text) if t)
+        calc_cites += same_day_cites
     policy_cites = [c for c in calc_cites if c.layer == "policy"] + llm_cites["policy_amount"]
     public_cites = [c for c in calc_cites if c.layer != "policy"] + llm_cites["public_caution"]
 
@@ -2711,9 +3107,14 @@ def assemble_layers(draft: AnswerDraft | None, calc: CalcResult, retrieved: list
         llm_text["policy_amount"].append(NO_POLICY_EVIDENCE_CALC if any(c.layer == "policy" for c in calc_cites)
                                          else NO_POLICY_EVIDENCE)
 
-    public = [t for t in [public_warning_text(calc)] + llm_text["public_caution"] if t]
+    public = [t for t in [public_warning_text(calc), managed_before_text(user_input)] + llm_text["public_caution"] if t]
     if verifier is not None and not public:
         guidance, guidance_cites = general_manual_guidance(user_input, retrieved, chunk_map)
+        if guidance:
+            public.append(guidance)
+            public_cites += guidance_cites
+    if verifier is not None:
+        guidance, guidance_cites = managed_benefit_guidance(calc, user_input, scope, chunk_map)
         if guidance:
             public.append(guidance)
             public_cites += guidance_cites
@@ -2722,10 +3123,14 @@ def assemble_layers(draft: AnswerDraft | None, calc: CalcResult, retrieved: list
         public = public + [NO_PUBLIC_DOCS]
     unknown = list(unknown_notes or []) + llm_text["unknown"] + [INSURER_REVIEW, _scope_text(scope)]
 
+    # 어느 약관 판·담보로 계산했는지 밝힌다(10/29 Q19 '4세대 24.01판'·Q10 '3대비급여가 아니라 질병비급여 통원'이 빠졌다)
+    basis = (f"적용 약관: {_doc_title(scope.doc_id)}"
+             + (f" · 계산 담보: {COVERAGE_LABELS[calc.coverage].split(' (')[0]}" if calc.coverage else "")
+             if scope.doc_id else None)
     layers = [
         AnswerLayer(layer="policy_amount",
-                    text="\n".join([amount_text(calc, user_input, fatigue_alt)] + ([deductible_text] if deductible_text else [])
-                                   + llm_text["policy_amount"]),
+                    text="\n".join([amount_text(calc, user_input, fatigue_alt)] + ([basis] if basis else [])
+                                   + ([deductible_text] if deductible_text else []) + llm_text["policy_amount"]),
                     citations=_dedupe(policy_cites)),
         AnswerLayer(layer="public_caution", text="\n".join(public) if public else NO_PUBLIC_CAUTION,
                     citations=_dedupe(public_cites)),
@@ -2862,29 +3267,49 @@ def _restriction_restatement(line: str, findings: list) -> bool:
     return True
 
 
+_SENTENCE_END_RE = re.compile(r"(?<=[가-힣][.!?])\s+")  # 'A.'·'Q7.' 같은 문항 표시 뒤에서는 자르지 않는다
+
+
+def _purpose_excerpt(quote: str) -> str:
+    """개인적 필요 분류의 근거 원문에서 '개인적 필요'가 든 문장만 원문 그대로 고른다. 없으면 원문 전체.
+
+    10/29 Q23: 보도자료 조각 전체가 나와 급여 인정 횟수 예외(수술·골절 시 연 24회)와 가격·평가 계획 문장이 함께 보였다.
+    문장은 줄과 한글 뒤 문장 끝(. ! ?)에서만 자르고 고쳐 쓰지 않는다.
+    """
+    sentences = [s.strip() for line in quote.splitlines() for s in _SENTENCE_END_RE.split(line) if s.strip()]
+    picked = [s for s in sentences if _compact("개인적 필요") in _compact(s)]
+    return "\n".join(picked) if picked else quote
+
+
 def _restriction_layers(layers: list[AnswerLayer], report: RestrictionReport,
-                        user_input: UserInput, calc: CalcResult | None = None) -> list[AnswerLayer]:
+                        user_input: UserInput, calc: CalcResult | None = None,
+                        ask_back: list[str] | None = None) -> list[AnswerLayer]:
     """기존 판단을 한 번만 문장으로 옮긴다. 검색/LLM/계산은 호출하지 않는다.
 
     확정된 공개 기준은 ②층을 앞으로 옮긴다. 층 코드와 금액은 바꾸지 않는다.
     확정 층은 결론 → 적용 조건·출처 → 예외·질문 → 기존 설명 순서다.
     미확정 약관 조건은 기존 조건부 금액 안내를 가리지 않고 뒤에 보충한다.
+    ask_back: 답변의 되묻기 코드(없으면 calc.ask_back). 화면이 되묻기 칸에 따로 묻는 코드 문장은 본문에 다시 쓰지 않는다
+    (10/29 Q05·Q06: '진단받은 질환명을 알려 주세요'가 ②와 되묻기 칸에 두 번 나왔다).
     """
     if report.status == "not_found" or not report.findings:
         return layers
+    asked = {ASK_TEMPLATES[c] for c in (ask_back if ask_back is not None else (calc.ask_back if calc else []))}
     names = ("policy_amount", "public_caution", "unknown")
     texts = {k: [] for k in names}
     cites = {k: [] for k in names}
     findings_by_layer = {k: [] for k in names}
     replaced = {k: set() for k in names}
     priorities = {k: 2 for k in names}
-    seen_findings, seen_questions, shown_sources = set(), set(), set()
+    seen_findings, seen_questions, shown_sources, shown_heads = set(), set(), set(), set()
     ordered = sorted(report.findings, key=lambda f: {"excluded": 0, "confirmed": 1, "needs_info": 2}.get(f.status, 3))
     for finding in ordered:
         if not finding.evidence or finding.status not in ("excluded", "confirmed", "needs_info"):
             continue  # 출처 없는 판단은 문장으로 확정하지 않는다.
+        # 근거 조각도 같아야 같은 판단이다. 설명 문장만 보면 적응증·금기증처럼 근거가 다른 임상 조건이 하나로 합쳐졌다(10/29 Q11)
         identity = (finding.status, finding.kind, finding.explanation,
-                    json.dumps(finding.compared_facts, sort_keys=True, ensure_ascii=False))
+                    json.dumps(finding.compared_facts, sort_keys=True, ensure_ascii=False),
+                    tuple(e.chunk_id for e in finding.evidence))
         if identity in seen_findings:
             continue
         seen_findings.add(identity)
@@ -2941,12 +3366,19 @@ def _restriction_layers(layers: list[AnswerLayer], report: RestrictionReport,
                     texts[target].append(f"{'예외 근거(적용 여부 확인 전)' if is_exception else '근거'}: {label}")
                     # 한도 결론은 비교 사실로 이미 설명했다. 임상 조건·예외는 원문을 함께 제공한다.
                     if is_exception or finding.kind in ("clinical_condition", "treatment_purpose", "document_condition"):
-                        texts[target].append(f"공식 근거 원문: {e.quote}")
+                        quote = e.quote if is_exception or finding.kind != "treatment_purpose" else _purpose_excerpt(e.quote)
+                        # 같은 문서 조각들의 첫 줄(구역 제목)은 층마다 한 번만. 나머지 원문 줄은 그대로다(10/29 체외충격파 ②)
+                        head, _, rest = quote.partition("\n")
+                        if rest.strip() and (e.doc_id, head) in shown_heads:
+                            quote = rest
+                        shown_heads.add((e.doc_id, head))
+                        texts[target].append(f"공식 근거 원문: {quote}")
                     shown_sources.add(e.chunk_id)
                 cites[target].append(Citation(doc_id=e.doc_id, page_pdf=e.page_pdf,
                     page_pdf_end=e.page_pdf_end, page_printed=e.page_printed, article=e.article,
                     quote=e.quote if len(e.quote) <= 200 else None, layer=e.layer, chunk_id=e.chunk_id))
             questions = _restriction_questions(finding, user_input) if finding.status == "needs_info" else []
+            questions = [q for q in questions if q not in asked]
             if finding.exceptions:
                 questions.append("위 예외 조건에 해당한다고 병원에서 확인받았나요? 예외 적용 여부는 아직 확인하지 못했어요.")
             for question in questions:
@@ -3081,8 +3513,14 @@ def _answer(user_input: UserInput, config: ExperimentConfig, reports: list[Restr
     counts = allowed_counts(calc, user_input, sources)
     layers_out, _dropped = assemble_layers(draft, calc, retrieved, chunk_map, scope, allowed, years, counts,
                                            user_input, [note] if note else None, alt, verifier=_call_verifier)
-    layers_out = _restriction_layers(layers_out, restriction_report, user_input, calc)
+    choices, choice_evidence = choice_alternatives(calc_input, calc, load_rules())
+    if choices:  # ①에 조건별 계산 결과와 그 계산의 약관 근거를 붙인다(상태·금액은 calc 그대로)
+        cites = [citation_from_evidence(e) for e in choice_evidence]
+        layers_out = [l.model_copy(update={"text": f"{l.text}\n{choices}",
+                                           "citations": _dedupe(l.citations + [c for c in cites if c.layer == "policy"])})
+                      if l.layer == "policy_amount" else l for l in layers_out]
     ask = list(dict.fromkeys(list(pick.ask_back) + list(calc.ask_back) + note_asks))
+    layers_out = _restriction_layers(layers_out, restriction_report, user_input, calc, ask)
     usage.latency_ms = int((time.perf_counter() - started) * 1000)
 
     return Answer(

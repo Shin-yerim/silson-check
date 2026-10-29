@@ -153,6 +153,28 @@ class ManagedDosuBoundaryTest(unittest.TestCase):
         self.assertEqual(r.reason, "NC_GEN5_NONSEVERE_EXCLUDED")
         self.assertNotIn("FSC_GEN5_QA_2605", {e.doc_id for e in r.evidence})
 
+    def test_personal_nonbenefit_cites_qa7(self):
+        """7/1 이후 비급여 도수(정답 Q15·Q23)의 근거는 복지부 Q&A Q7('개인적 필요 도수치료는 실손 미적용')이다.
+        관리급여(급여) 횟수·본인부담 줄(Q9–Q11, 보도자료)은 이 결론의 근거가 아니다(10/29 PR #50 '규칙 담당께')."""
+        r = self.run_with(visit_date=date(2026, 7, 1))
+        self.assertEqual(r.reason, "NC_PERSONAL_NONBENEFIT")
+        self.assertEqual([("MOHW_MANUAL_QA_2607", "Q7")], [(e.doc_id, e.article) for e in r.evidence])
+
+    def test_personal_warning_cites_qa7_not_counts(self):
+        """약관 사유가 먼저인 비급여 도수(정답 Q14, 5세대 비중증)도 DOSU_PERSONAL_NONBENEFIT의 근거는 Q7만 붙는다."""
+        r = calculate(calc_input_from_gold(self.gold["Q14"], self.generations), self.rules)
+        self.assertIn("DOSU_PERSONAL_NONBENEFIT", r.warnings)
+        notices = {(e.doc_id, e.article) for e in r.evidence if e.doc_id.startswith("MOHW")}
+        self.assertEqual({("MOHW_MANUAL_QA_2607", "Q7")}, notices)
+
+    def test_benefit_dosu_keeps_count_rows_without_qa7(self):
+        """급여 칸(정답 Q12)과 칸 모름(정답 Q24)은 관리급여 횟수 줄을 그대로 쓰고, 급여 칸에는 Q7을 붙이지 않는다."""
+        q12 = calculate(calc_input_from_gold(self.gold["Q12"], self.generations), self.rules)
+        self.assertLessEqual({"Q9", "Q10", "Q11"}, {e.article for e in q12.evidence})
+        self.assertNotIn("Q7", {e.article for e in q12.evidence})
+        q24 = calculate(calc_input_from_gold(self.gold["Q24"], self.generations), self.rules)
+        self.assertIn("Q11", {e.article for e in q24.evidence})
+
 
 class OutOfCalcRangeTest(unittest.TestCase):
     """규칙표에 공제 줄이 없는 항목은 금액을 짐작하지 않고 not_calculated로 돌려준다(CONTRACT 4.8)."""

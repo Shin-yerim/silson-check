@@ -1421,6 +1421,16 @@ class SentenceEvidenceTest(unittest.TestCase):
         ids = ["KB_5G_2607-p100-03", "KB_5G_2607-p101-01", "KB_5G_2607-p101-02", "KB_5G_2607-p089-01"]  # 끝은 특약1(중증)
         s = "이는 5세대 실손의료보험에서 비중증 질환에 대한 비급여 주사 치료는 보상하지 않기 때문입니다 [1]."
         quote = "16. 항암제, 항생제, 희귀의약품을 제외한 주사치료시 사용된 행위"
+        # 10/29부터 이 문장은 결정적 검증(계산 제외 규칙 원문이 든 16~19호 조각)이 모델 없이 확정한다
+        v = FakeVerifier(quotes={"": "비중증 비급여 주사는 보상하지 않습니다"})
+        out, _ = self.run_layers(policy=s, calc=calc, ids=ids, doc_id="KB_5G_2607", user_input=ui, verifier=v)
+        self.assertIn("비급여 주사 치료는 보상하지 않기 때문입니다", out["policy_amount"].text)
+        self.assertIn("KB_5G_2607-p101-02", self.chunk_ids(out["policy_amount"]))
+        self.assertEqual(v.calls, [])
+        # 아래는 모델 검증 경로(결정적 검증을 끈 상태)의 후보 추가와 quote 확인
+        no_det = patch.object(P, "DETERMINISTIC_VERIFY", False)
+        no_det.start()
+        self.addCleanup(no_det.stop)
         v = FakeVerifier(quotes={"": quote})
         out, _ = self.run_layers(policy=s, calc=calc, ids=ids, doc_id="KB_5G_2607", user_input=ui, verifier=v)
         self.assertIn("비급여 주사 치료는 보상하지 않기 때문입니다", out["policy_amount"].text)
@@ -2873,6 +2883,296 @@ class GuardInFlowTest(unittest.TestCase):
         self.assertNotIn("청구 서류", public.text)
         self.assertFalse(public.citations)
         self.assertEqual(a.calc.amount_krw, a.shown_amount_krw)
+
+
+class SourceGroundedGuidanceTest(unittest.TestCase):
+    """10/29 실제 30문항(gpt-4o-mini)에서 찾은 누락·오통과. 코드 문장은 규칙표·증권·원문 줄만 쓰고, 검증은 결정적으로 막는다."""
+
+    check = ClaimProofTest.check
+
+    def setUp(self):
+        self.cm = {c.chunk_id: c for c in S.load_chunks()}
+        self.gold = gold_items()
+        self.table = "KB_4G_2602-p079-02"
+        self.standard = "FSS_ESWT_2607-p001-06"
+
+    def calc_of(self, key):
+        ui = self.gold[key].input
+        vs = P.load_versions()
+        ci = P.build_calc_input(ui, P.select_version(ui.certificate, vs), vs)
+        return ui, ci, calculate(ci, P.load_rules())
+
+    def test_same_day_clause_quoted_from_policy(self):
+        """Q11: 같은 날 어깨·발목 체외충격파. 약관 ④ 1호('각 치료행위를 1회로 보고 각각 … 공제')를 원문 그대로 안내한다."""
+        ui, ci, calc = self.calc_of("Q11")
+        text, cites = P.same_day_guidance(calc, ui, ci.doc_id)
+        self.assertIn("각 치료행위를 1회로 보고 각각", text)
+        line = text.split("“", 1)[1].rsplit("”", 1)[0]
+        ch = self.cm[cites[0].chunk_id]
+        self.assertIn(line, ch.text)
+        self.assertEqual((ch.doc_id, ch.layer, cites[0].layer), (ci.doc_id, "policy", "policy"))
+        self.assertIn(calc.coverage, P.chunk_coverages(ch, ci.doc_id))
+        for key in ("Q09", "Q13"):  # 항목 하나(Q09), 보상 안 됨(Q13)
+            ui, ci, calc = self.calc_of(key)
+            self.assertEqual(P.same_day_guidance(calc, ui, ci.doc_id), ("", []))
+
+    def test_managed_benefit_guidance_quotes_government_lines(self):
+        """Q12: 관리급여 미확정. 복지부 원문의 본인부담률 줄과 개인적 필요 실손 미적용 줄을 그대로 보여 준다."""
+        ui, ci, calc = self.calc_of("Q12")
+        scope = P.SearchScope(reference_date=ui.visit.visit_date, doc_id=ci.doc_id, layers=list(FINAL.index_layers),
+                              doc_ids_searched=P.searched_doc_ids(ci.doc_id, ui.visit.visit_date, FINAL), top_k=5)
+        text, cites = P.managed_benefit_guidance(calc, ui, scope, self.cm)
+        self.assertIn("본인부담률 95%", text)
+        self.assertIn("개인적 필요에 의한 도수", text)
+        for quote in re.findall(r"“([^”]+)”", text):
+            self.assertTrue(any(quote in self.cm[c.chunk_id].text for c in cites), quote)
+        self.assertTrue(all(c.layer == "notice" for c in cites))
+        self.assertNotRegex(text, r"\d{1,3}(,\d{3})*원을 (받|보상)")  # 실손 금액을 만들지 않는다
+        for key in ("Q07", "Q23", "Q24"):  # 7/1 전, 개인적 필요 분류, 관리급여 횟수(사유 다름)
+            ui, ci, calc = self.calc_of(key)
+            self.assertEqual(P.managed_benefit_guidance(calc, ui, scope, self.cm), ("", []))
+
+    def test_cap_within_uses_rule_and_certificate_only(self):
+        """Q01·Q10: 한도 안이라는 점이 빠졌다. 한도가 걸린 Q03은 formula_text가 말하고, 한도 규칙이 없는 3대비급여는 말하지 않는다."""
+        for key, label in (("Q01", "통원 1일당 한도 200,000원"), ("Q10", "통원 1회당 한도 200,000원")):
+            with self.subTest(key=key):
+                ui, ci, calc = self.calc_of(key)
+                self.assertIn(label, P.cap_within_text(calc, ui, P.load_rules()))
+                self.assertIn(label, P.amount_text(calc, ui))
+        for key in ("Q03", "Q05", "Q13"):
+            with self.subTest(key=key):
+                ui, ci, calc = self.calc_of(key)
+                self.assertIsNone(P.cap_within_text(calc, ui, P.load_rules()))
+
+    def test_managed_before_start_date_from_rule_table(self):
+        """Q07: 6/15 도수치료에 '7/1 전이라 관리급여 기준을 적용하지 않음'이 빠졌다. 시행일은 규칙표에서 읽는다."""
+        start = min(r.visit_from for r in P.load_rules() if r.counter_group == "MOHW_DOSU" and r.visit_from)
+        ui, ci, calc = self.calc_of("Q07")
+        text = P.managed_before_text(ui)
+        self.assertIn(f"시행일({start}) 전", text)
+        self.assertTrue(text.startswith(P.CODEBOOK_PREFIX))
+        for key in ("Q12", "Q23", "Q09"):  # 시행일 뒤 도수치료, 체외충격파
+            ui, ci, calc = self.calc_of(key)
+            self.assertIsNone(P.managed_before_text(ui))
+
+    def test_conditional_count_needs_its_condition(self):
+        """Q12: 복지부 Q&A Q11의 '수술 또는 골절 등으로 인한 … 경우 … 총 24회'를 '의사의 판단에 따라 최대 24회'로 일반화했다.
+        원문의 조건부 횟수를 말하면 그 조건의 핵심어가 문장에 있어야 한다(원문 표현이 '수술이나'든 '수술 또는'이든)."""
+        qa, pr = self.cm["MOHW_MANUAL_QA_2607-p001-08"].text, self.cm["MOHW_MANUAL_PR_2607-p001-02"].text
+        bad = "2026년에는 7월 1일부터 12월 31일까지 15회 또는 의사의 판단에 따라 최대 24회까지 가능합니다."
+        good = "수술 또는 골절 등으로 관절 구축·강직 소견이 있으면 의사의 의학적 판단에 따라 총 24회까지 가능합니다."
+        for source in (qa, pr):
+            self.assertTrue(P._conditional_count_missing(bad, source))
+            self.assertFalse(P._conditional_count_missing(good, source))
+            self.assertFalse(P._conditional_count_missing("2026년은 7월 1일부터 12월 31일까지 15회 산정이 가능합니다.", source))
+        claims, _ = self.check([bad], [[(bad, "evidence", ["총 24회"])]], q="Q12",
+                               ids=["MOHW_MANUAL_QA_2607-p001-08"], layer="public_caution")
+        self.assertEqual(claims[0].reason, "예외 인정 조건이 문장에서 누락")
+
+    def test_authority_assertion_is_a_claim_and_needs_source(self):
+        """Q23 ③: '…판단은 보험사에서 이루어지므로, … 확인할 수 없습니다'가 판단 보류 문장으로 분류돼 검증 없이 남았다.
+        판단 주체 단정은 사실 주장이고, 주체와 판단 행위가 원문(또는 계산·안내 문장)에 함께 있어야 한다."""
+        s = "또한, 개인적 필요로 분류된 경우에 대한 판단은 보험사에서 이루어지므로, 이에 대한 추가적인 정보는 확인할 수 없습니다."
+        self.assertEqual(P.authority_claim(s), ("판단", "보험사"))
+        self.assertTrue(P.is_claim(P._body(s)))
+        self.assertEqual(P._support_reason(s, P.INSURER_REVIEW, {}), "판단 주체가 근거에 없음")
+        self.assertIsNone(P._support_reason("최종 지급 여부는 보험사에서 심사합니다.", P.INSURER_REVIEW, {}))
+        for keep in ("보험사 심사나 의료자문에 따라 보상 여부가 달라질 수 있습니다.",
+                     "이번 치료에 대한 보험사의 심사나 의료자문 결과는 확인할 수 없습니다."):
+            self.assertIsNone(P.authority_claim(keep), keep)
+        self.assertFalse(P.is_claim(P._body("이번 치료에 대한 보험사의 심사나 의료자문 결과는 확인할 수 없습니다.")))
+
+    def test_choice_alternatives_come_from_calculate(self):
+        """Q26(중증 되묻기)·Q24(영수증 칸 되묻기)·Q13(입력한 비중증으로 제외): 조건마다 calculate()를 다시 불러 결과를 보인다.
+        문장의 금액·사유는 그 계산 결과와 같고, 엔진이 결론을 내지 못한 조건(Q26 비중증은 상해·질병 되묻기)은 말하지 않는다."""
+        rules = P.load_rules()
+        ui, ci, calc = self.calc_of("Q26")
+        text, _ = P.choice_alternatives(ci, calc, rules)
+        severe = calculate(P._with_visit(ci, "severity", "severe"), rules)
+        self.assertIn(f"산정특례 대상 질환(중증)이면 약관상 예상 금액은 {severe.amount_krw:,}원이에요", text)
+        self.assertNotIn("산정특례 대상이 아니면", text)
+        ui, ci, calc = self.calc_of("Q24")
+        text, evidence = P.choice_alternatives(ci, calc, rules)
+        nonbenefit = calculate(P._with_visit(ci, "billing_category", "nonbenefit"), rules)
+        self.assertIn(f"영수증의 비급여 칸이면 {P.REASON_INFO[nonbenefit.reason][1]}", text)
+        self.assertTrue(evidence)
+        ui, ci, calc = self.calc_of("Q13")
+        text, _ = P.choice_alternatives(ci, calc, rules)
+        self.assertIn("산정특례 대상 질환(중증)이었다면 중증 3대비급여", text)
+        for key in ("Q01", "Q09", "Q11", "Q17"):  # 갈릴 조건 없음
+            ui, ci, calc = self.calc_of(key)
+            self.assertEqual(P.choice_alternatives(ci, calc, rules), (None, []))
+
+    def test_answer_names_policy_version_and_coverage_without_changing_status(self):
+        """Q19('4세대 24.01판')·Q10(3대비급여가 아닌 질병비급여 통원): ①에 적용 약관과 계산 담보를 밝힌다. 상태·금액은 그대로."""
+        def fake(*args):
+            return AnswerDraft(layers=[], amount_status="needs_input", amount_krw=None), P.Usage()
+        with patch.object(P, "_call_llm", side_effect=fake), patch.object(P, "_call_verifier", side_effect=AssertionError):
+            for key, version, coverage in (("Q19", "(24.01)", "3대비급여 실손의료비"), ("Q10", "(26.02)", "질병비급여 실손의료비"),
+                                           ("Q26", "(26.07)", None)):
+                with self.subTest(key=key):
+                    g = self.gold[key]
+                    a = P.answer(g.input, FINAL.model_copy(update={"retrieval": "bm25"}))  # 유료 임베딩 없이
+                    first = next(l for l in a.layers if l.layer == "policy_amount").text
+                    line = next(l for l in first.splitlines() if l.startswith("적용 약관: "))
+                    self.assertIn(version, line)
+                    if coverage:
+                        self.assertIn(f"계산 담보: {coverage}", line)
+                    else:
+                        self.assertNotIn("계산 담보", line)  # 담보를 정하지 못했으면 짐작하지 않는다
+                    self.assertEqual((a.shown_status, a.shown_amount_krw), (g.expected.amount_status, g.expected.amount_krw))
+
+    def test_government_classification_not_attributed_to_policy(self):
+        """Q23·Q15: 계산 근거가 복지부 안내뿐인 not_covered(개인적 필요)를 '약관에 명시된 내용'으로 말한 ① 문장은 뺀다.
+        약관 근거로 보상 제외가 정해진 Q17에서는 같은 표현이 이 이유로 빠지지 않는다."""
+        s = "이는 약관에 명시된 내용으로, 7월 1일 이후 비급여 도수치료는 개인적 필요로 분류되어 실손보험이 적용되지 않는다고 되어 있습니다. [1]"
+        for key, blocked in (("Q23", True), ("Q15", True), ("Q17", False)):
+            with self.subTest(key=key):
+                ui, ci, calc = self.calc_of(key)
+                ret = [RetrievedChunk(rank=1, chunk_id=self.table, doc_id="KB_4G_2602", layer="policy", page_pdf=79)]
+                c = P._Claim("policy_amount", 0, s)
+                reason = P.screen_claim(c, ret, self.cm, calc, ui, ci.doc_id)
+                self.assertEqual(reason == "정부 안내 분류를 약관 내용으로 씀", blocked, reason)
+        # 최종 실행 Q15: '약관'이라는 말 없이 같은 결론을 약관 표 인용으로 단정한 문장. 정부 안내 인용이면 이 이유로 빠지지 않는다
+        s = "이번 도수치료는 비급여로 진행되었기 때문에 실손의료보험에서 보장되지 않습니다. [1]"
+        for key, cid, layer, blocked in (("Q15", self.table, "policy", True), ("Q23", self.table, "policy", True),
+                                         ("Q17", "KB_4G_2602-p083-02", "policy", False)):
+            with self.subTest(key=key, cite=cid):
+                ui, ci, calc = self.calc_of(key)
+                ret = [RetrievedChunk(rank=1, chunk_id=cid, doc_id=self.cm[cid].doc_id, layer=layer,
+                                      page_pdf=self.cm[cid].page_pdf)]
+                reason = P.screen_claim(P._Claim("policy_amount", 0, s), ret, self.cm, calc, ui, ci.doc_id)
+                self.assertEqual(reason == "정부 안내 분류를 약관 근거로 인용", blocked, reason)
+
+    def test_improvement_condition_wording_variants_need_source(self):
+        """Q22 ②: 금감원 ㈏(횟수) 조각만 인용해 '보상 여부는 증상의 개선 확인이 필요할 수 있습니다'가 통과했다.
+        '증상의 개선'처럼 조사가 끼어도 인용 원문에 증상 개선이 있어야 한다. 약관 표(10회 단위 확인)를 인용하면 이 이유로 빠지지 않는다."""
+        s = "이러한 경우, 보상 여부는 증상의 개선 확인이 필요할 수 있습니다."
+        fss = self.cm[self.standard].text
+        self.assertEqual(P._support_reason(s, fss, {}), "주장 조건이 근거에 없음: 증상 개선")
+        self.assertNotEqual(P._support_reason(s, self.cm[self.table].text, {}), "주장 조건이 근거에 없음: 증상 개선")
+        claims, _ = self.check([s], [[(s, "evidence", ["동일 회차 내 다수 부위"])]], q="Q22", ids=[self.standard],
+                               layer="public_caution")
+        self.assertEqual(claims[0].reason, "주장 조건이 근거에 없음: 증상 개선")
+
+    def det(self, key, sentence, ids, layer="policy_amount"):
+        ui, ci, calc = self.calc_of(key)
+        ret = [RetrievedChunk(rank=i, chunk_id=cid, doc_id=self.cm[cid].doc_id, layer=self.cm[cid].layer,
+                              page_pdf=self.cm[cid].page_pdf) for i, cid in enumerate(ids, 1)]
+        c = P._Claim(layer, 0, sentence)
+        c.nums = list(range(1, len(ids) + 1))
+        return P.deterministic_support(c, ret, self.cm, calc, P._verifier_context(calc, ui, ci.doc_id, False))
+
+    def test_deterministic_support_only_for_simple_policy_exclusion(self):
+        """10/29 실제 기록 Q13·Q14·Q20: 계산의 약관 제외 결론과 같은 말을 하고 그 규칙 원문이 든 조각을 인용한 맞는 문장을
+        검증 모델이 contradicted로 지웠다(같은 입력으로도 판정이 바뀜). 그런 단순한 문장만 코드가 확정하고, 아래처럼 하나라도
+        다른 주장이 섞이면 None(모델 검증으로)."""
+        excl = ["KB_5G_2607-p101-02"]
+        ok = (("Q13", "이는 5세대 실손의료보험 약관에 따라 비중증 질환에 대한 체외충격파 치료는 보상하지 않기 때문입니다."),
+              ("Q14", "관련 약관 제4조(보상하지 않는 사항) (2) 질병비급여 17호에 명시되어 있습니다."),
+              ("Q20", "이는 5세대 실손의료보험에서 비중증 체외충격파 치료에 대해 보상하지 않기 때문입니다."))
+        for key, s in ok:
+            with self.subTest(ok=key):
+                nums, quote = self.det(key, s, excl)
+                self.assertEqual(nums, [1])
+                self.assertIn(quote.split("\n")[0], self.cm[excl[0]].text.replace("\n", " ") + quote)
+        bad = (("Q13", "이는 비중증 체외충격파 치료는 보상하지 않아 보험금은 0원입니다.", excl),           # 금액
+               ("Q13", "2026년 9월 진료라 비중증 체외충격파 치료는 보상하지 않습니다.", excl),            # 날짜
+               ("Q13", "비중증 체외충격파 치료는 보상하지 않지만, 중증이면 보상됩니다.", excl),             # 조건·보장 단정
+               ("Q13", "비중증 체외충격파 치료는 보상되지 않을 수 있습니다.", excl),                      # 가능성
+               ("Q14", "관련 약관 제4조(보상하지 않는 사항) (2) 질병비급여 18호에 명시되어 있습니다.", excl),  # 다른 호
+               ("Q13", "이는 4세대 실손 약관에 따라 체외충격파 치료는 보상하지 않기 때문입니다.", excl),       # 다른 세대
+               ("Q13", "금감원 기준에 따라 비중증 체외충격파 치료는 보상하지 않습니다.", excl),             # 외부 기준
+               ("Q13", "비중증 도수치료와 체외충격파 치료는 보상하지 않습니다.", excl),                    # 원문에 없는 치료
+               ("Q20", "관련 약관에 따르면, 근골격계 이학요법 및 체외충격파 치료는 보상하지 않는 사항으로 명시되어 있습니다.",
+                excl),                                                    # 계산이 적용하지 않은 같은 조각의 다른 호(17호)
+               ("Q13", "비중증 체외충격파 치료는 보상하지 않습니다.", ["FSS_ESWT_2607-p001-06"]),         # 약관 아닌 인용
+               ("Q13", "비중증 체외충격파 치료는 보상하지 않습니다.", ["KB_5G_2607-p100-03"]),            # 규칙 원문 없는 조각
+               ("Q13", "체외충격파 치료 보상 여부는 보험사가 판단합니다만 비중증은 보상하지 않습니다.", excl),  # 판단 주체
+               ("Q15", "7월 이후 비급여 도수치료는 약관에 따라 보상하지 않습니다.", ["KB_4G_2602-p079-02"]),  # 정부 분류
+               ("Q17", "약관 제4조에서 단순한 피로 또는 권태에 대한 치료는 보상하지 않는다고 명시되어 있습니다.",
+                ["KB_4G_2602-p083-02"]),                                                          # '경우' 조건 생략
+               ("Q09", "체외충격파 치료는 보상하지 않습니다.", ["KB_4G_2602-p079-02"]))                # computed
+        for key, s, ids in bad:
+            with self.subTest(bad=s):
+                self.assertIsNone(self.det(key, s, ids))
+        kept = "약관 제4조는 업무 또는 일상생활에 지장이 없는 단순한 피로 또는 권태에 대한 치료는 보상하지 않는다고 정해요."
+        self.assertIsNotNone(self.det("Q17", kept, ["KB_4G_2602-p083-02"]))  # 원문 조건까지 말하면 확정
+        with patch.object(P, "DETERMINISTIC_VERIFY", False):
+            self.assertIsNone(self.det(*ok[0], excl))
+
+    def test_deterministic_path_skips_model_but_keeps_post_checks(self):
+        """확정된 문장은 모델에 보내지 않고, 앞 문장이 검증되지 않은 출처 설명은 그대로 뺀다. 모델 오류가 나도 코드 판정은 남는다."""
+        ui, ci, calc = self.calc_of("Q14")
+        ret = [RetrievedChunk(rank=1, chunk_id="KB_5G_2607-p101-02", doc_id="KB_5G_2607", layer="policy", page_pdf=101)]
+        claims = [P._Claim("policy_amount", 0, s) for s in (
+            "비중증 도수치료는 별도 특약에 가입하면 보상됩니다. [1]",
+            "관련 약관 제4조(보상하지 않는 사항) (2) 질병비급여 17호에 명시되어 있습니다. [1]")]
+        for c in claims:
+            c.nums = [1]
+        seen = []
+
+        def verifier(items, ctx):
+            seen.extend(it["sentence"] for it in items)
+            return [dict(id=it["id"], verdict="insufficient", reason="가짜", quote="", source="evidence") for it in items]
+        P.semantic_check(claims, verifier, ret, self.cm, P._verifier_context(calc, ui, ci.doc_id, False), calc=calc)
+        self.assertEqual(seen, [claims[0].body])                          # 출처 문장은 모델에 안 감
+        self.assertEqual(claims[1].reason, "출처 설명의 선행 주장이 검증되지 않음")  # 공통 점검은 그대로
+        self.assertIsNone(self.det("Q14", "비중증 체외충격파 치료는 보상하지 않습니다.", ["KB_5G_2607-p101-02"]))  # 다른 진료의 치료
+        c = P._Claim("policy_amount", 0, "이는 5세대 비중증 질환의 근골격계 이학요법치료는 보상하지 않기 때문입니다. [1]")
+        c.nums = [1]
+        P.semantic_check([c], lambda items, ctx: (_ for _ in ()).throw(TimeoutError("시간 초과")), ret, self.cm,
+                         P._verifier_context(calc, ui, ci.doc_id, False), calc=calc)
+        self.assertIsNone(c.reason)
+        self.assertEqual(c.provenance[0]["source"], "deterministic")
+
+    def test_future_review_condition_phrased_as_judgement(self):
+        """Q21(2회째): '치료의 적정성은 증상의 개선 여부에 따라 판단됩니다'를 검증 모델이 통과시켰다. 11회째부터의 조건을 지금의
+        조건처럼 말한 문장이다. 11회째인 Q08의 같은 조건 문장은 이 이유로 빠지지 않는다."""
+        table = self.cm[self.table].text
+        s = "또한, 치료의 적정성은 증상의 개선 여부에 따라 판단됩니다."
+        for key, blocked in (("Q21", True), ("Q08", False)):
+            ui, ci, calc = self.calc_of(key)
+            reason = P._support_reason(s, table, P._verifier_context(calc, ui, ci.doc_id, False))
+            self.assertEqual(reason == "미래 회차 조건을 현재 요구로 설명", blocked, (key, reason))
+
+    def test_vacuous_unknown_with_leading_connective(self):
+        """Q01 ③: '또한, 추가적인 정보가 필요할 경우 확인할 수 없습니다.'가 '또한' 때문에 대상 없는 문장 패턴을 비켜 갔다."""
+        ui, ci, calc = self.calc_of("Q01")
+        for s, vacuous in (("또한, 추가적인 정보가 필요할 경우 확인할 수 없습니다.", True),
+                           ("또한, 이전 치료 이력은 확인할 수 없습니다.", False)):
+            c = P._Claim("unknown", 0, s)
+            self.assertEqual(P.screen_claim(c, [], self.cm, calc, ui, ci.doc_id) == "대상 없는 판단 보류", vacuous, s)
+
+    def test_more_vacuous_unknown_sentences(self):
+        for s in ("이 서비스에서는 확인할 수 없는 부분입니다.", "이와 관련하여 확인할 수 없는 사항이 있습니다.",
+                  "추가적인 정보가 필요할 경우, 해당 사항에 대한 확인이 필요합니다.",
+                  "추가적인 정보가 필요할 경우 확인할 수 없습니다."):
+            self.assertIsNotNone(P._VACUOUS_UNKNOWN_RE.fullmatch(s), s)
+        for s in ("현재 치료에 대한 구체적인 비용이나 보상 여부는 확인할 수 없습니다.",
+                  "이 서비스에서는 보험사의 심사 결과를 확인할 수 없습니다.", "현재로서는 보장 여부를 확정할 수 없습니다."):
+            self.assertIsNone(P._VACUOUS_UNKNOWN_RE.fullmatch(s), s)
+
+    def test_reference_to_code_amount_must_cite_calculation_clause(self):
+        """Q15: 정부 안내 분류(not_covered)의 코드 문장 뒤 '이 내용은 약관 제3조에서 확인할 수 있습니다'가 3대비급여 표를
+        인용해 통과했다. 계산 근거가 그 약관 조항인 Q06에서는 같은 문장이 이 이유로 빠지지 않는다."""
+        prev, ref = "따라서 보장 금액은 0원으로 확정되었습니다.", "이 내용은 약관 제3조(보장종목별 보상내용)에서 확인할 수 있습니다."
+        spec = [[(ref, "evidence", ["제3조(보장종목별 보상내용) (3) 3대비급여"])]]
+        claims, _ = self.check([prev, ref], spec, q="Q15", ids=[self.table], pre_reasons=["①③의 수치는 코드가"])
+        self.assertEqual(claims[1].reason, "출처 설명이 계산 근거 조항이 아님")
+        claims, _ = self.check([prev, ref], spec, q="Q06", ids=[self.table], pre_reasons=["①③의 수치는 코드가"])
+        self.assertNotEqual(claims[1].reason, "출처 설명이 계산 근거 조항이 아님")
+
+    def test_public_caution_silson_outcome_needs_silson_in_source(self):
+        """Q24: 복지부 Q11(급여 청구 횟수)만 인용하고 '실손보험에서도 보장되지 않을 수 있습니다'를 추론했다.
+        실손 이야기가 있는 원문(Q7)을 인용하면 이 이유로는 빠지지 않는다."""
+        s = "연간 횟수를 넘으면 실손보험에서 보장되지 않을 수 있습니다."
+        claims, _ = self.check([s], [[(s, "evidence", ["산정이 가능합니다"])]], q="Q24",
+                               ids=["MOHW_MANUAL_QA_2607-p001-08"], layer="public_caution")
+        self.assertEqual(claims[0].reason, "실손 결과가 인용 원문에 없음")
+        claims, _ = self.check([s], [[(s, "evidence", ["실손보험이 적용되지 않고"])]], q="Q24",
+                               ids=["MOHW_MANUAL_QA_2607-p001-04"], layer="public_caution")
+        self.assertNotEqual(claims[0].reason, "실손 결과가 인용 원문에 없음")
 
 
 if __name__ == "__main__":

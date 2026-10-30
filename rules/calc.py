@@ -11,7 +11,7 @@ calculate() 안의 순서(위에서 결과가 정해지면 바로 돌려준다):
   6. 그 담보의 약관 줄 모으기(공제 줄이 없으면 NCALC_OUT_OF_CALC_RANGE, 통원 가입금액 빈칸이면 ASK_SUM_INSURED)
   7. 이전 치료 이력 세기(rules/counters.py): 3대비급여 이력 모름 → ASK_HISTORY, 연간 한도 소진 → NC_ANNUAL_LIMIT_REACHED,
      11회째부터 ASK_IMPROVEMENT, 금감원 연 12회·부위당 6회·주 1회 주의. 그다음 비용이 비면 ASK_COST
-  8. 공제(일반 통원은 같은 날 비용을 합쳐 한 번, 3대비급여는 치료마다) → 통원 1회·1일 한도 → 3대비급여 연간 금액 한도 → CalcResult
+  8. 공제(일반 통원은 같은 날 비용을 합쳐 한 번, 3대비급여·5세대 비중증 MRI는 치료마다) → 통원 1회·1일 한도 → 연간 금액 한도 → CalcResult
 
 숫자(공제액·비율·한도·시행일)는 코드에 쓰지 않고 규칙표에서 읽는다. 아직 다루지 않는 범위는 조용히 틀리지 않도록 CalcNotSupported를 낸다.
 아직 안 한 것: 같은 날 다른 치료 중 일부만 계산 범위 밖인 경우(그때는 CalcNotSupported), 단순 피로 밖의 약관 면책, 급여 통원 금액(급여 칸 MRI·7/1 이후 급여 도수는 금액 없이 안내만).
@@ -46,6 +46,10 @@ THREE_NONBENEFIT = {
 
 # 5세대 비중증에서 특약2(비급여 통원)가 아니라 따로 가입하는 담보로 가는 치료. 특약2 p.96 '비급여 자기공명영상진단은 제외'.
 GEN5_NONSEVERE_SEPARATE = {"mri": "nonsevere_mri"}
+
+# 치료행위(진단행위)마다 공제하고 연간 금액 한도를 이력으로 세는 담보. 같은 날 비용을 합쳐 한 번 공제하는 일반 비급여 통원과 다르다.
+# 3대비급여(4세대 p.80 ④ 1호, 5세대 p.86)와 5세대 비중증 MRI(특약2 제3조 (3) ③ p.99, 통원 1일당 한도 대신 연 보장한도 p.104 제5조 ③).
+PER_ACT_COVERAGES = {c for c, _ in THREE_NONBENEFIT.values()} | set(GEN5_NONSEVERE_SEPARATE.values())
 
 # 기준(금감원)·안내(복지부) 규칙 묶음 → 이번 진료에 그 기준이 걸릴 때 붙이는 주의 코드
 STANDARD_WARNINGS = {"FSS_ESWT": "FSS_ESWT_APPLIES"}
@@ -297,10 +301,9 @@ def _combine(ci: CalcInput, parts: list[tuple[CalcInput, CalcResult]], rules: li
     # 일반 비급여 통원(3대비급여가 아닌 담보)은 같은 날 비용을 합쳐 공제·통원 한도를 한 번만 적용한다(4세대 '통원 1회당
     # (외래 및 처방·조제비 합산)' p.77–78, 5세대 비중증 '통원 1일당' p.96–97). 같은 담보로 계산된 묶음은 다시 합쳐 한 번 계산한다.
     # 담보·공제·한도 줄은 그 담보에서 치료와 무관하므로 합친 항목의 치료 칸은 첫 묶음 치료로 맞춘다(주의 코드는 묶음별 결과에서 가져옴).
-    threes = {c for c, _ in THREE_NONBENEFIT.values()}
     by_cov: dict[str, list[int]] = {}
     for i, (_, r) in enumerate(parts):
-        if r.amount_status == "computed" and r.coverage and r.coverage not in threes:
+        if r.amount_status == "computed" and r.coverage and r.coverage not in PER_ACT_COVERAGES:
             by_cov.setdefault(r.coverage, []).append(i)
     original = [r for _, r in parts]
     for idx in (ix for ix in by_cov.values() if len(ix) > 1):
@@ -475,7 +478,7 @@ def _calculate_one(calc_input: CalcInput, rules: list[RuleRow]) -> CalcResult:
         return deny([], "NC_NO_COVERAGE")
 
     # 6. 그 담보의 약관 줄.
-    # 공제 줄이 규칙표에 없으면 금액을 짐작하지 않는다(예: 5세대 비중증 MRI). 보장 여부 안내는 답변이 맡는다.
+    # 공제 줄이 규칙표에 없으면 금액을 짐작하지 않는다. 보장 여부 안내는 답변이 맡는다.
     if not all(p in rows for p in DEDUCTIBLE_PARAMS):
         return _result(ci, standards, amount_status="not_calculated", reason="NCALC_OUT_OF_CALC_RANGE", coverage=coverage,
                        warnings=std_warnings, ask_back=std_asks)
@@ -484,9 +487,9 @@ def _calculate_one(calc_input: CalcInput, rules: list[RuleRow]) -> CalcResult:
         return ask(["ASK_SUM_INSURED"])
 
     # 7. 이전 치료 이력 세기(rules/counters.py). 연간 한도를 이미 다 썼으면 비용과 상관없이 보상 안 됨이 먼저다.
-    is_three = coverage in {c for c, _ in THREE_NONBENEFIT.values()}
+    per_act = coverage in PER_ACT_COVERAGES
     three_treatments = THREE_NONBENEFIT[ci.generation][1] if ci.generation in THREE_NONBENEFIT else set()
-    policy = count_policy(rows, ci, len(items), is_three, three_treatments)
+    policy = count_policy(rows, ci, len(items), per_act, three_treatments)
     cost_ask = ["ASK_COST"] if any(it.cost_krw is None for it in items) else []
     if policy.asks:
         return ask(policy.asks + cost_ask)
@@ -507,11 +510,11 @@ def _calculate_one(calc_input: CalcInput, rules: list[RuleRow]) -> CalcResult:
         return ask(cost_ask, counters)
 
     # 8. 공제: 'N만원과 보장대상의료비의 M% 중 큰 금액'. 원 미만 버림은 ratio_amount가 맡는다(2장 11번).
-    # 공제 단위(리뷰 결정 11): 3대비급여는 같은 날이라도 치료행위마다 공제(4세대 p.80 ④ 1호, 5세대 p.86).
+    # 공제 단위(리뷰 결정 11): 3대비급여·5세대 비중증 MRI는 같은 날이라도 치료행위마다 공제(PER_ACT_COVERAGES).
     # 일반 비급여 통원은 같은 날 외래·처방을 합쳐 한 번 공제('통원 1회당(외래 및 처방·조제비 합산)' 4세대 p.77–78,
     # 5세대 비중증은 '통원 1일당' p.96–97). 규칙표 기간 칸에는 '치료마다'가 없어 여기에 둔다(팀 제안 3: per_treatment).
     fixed, ratio = (rows[p] for p in DEDUCTIBLE_PARAMS)
-    groups = [[it] for it in items] if is_three else [items]
+    groups = [[it] for it in items] if per_act else [items]
     amount = deductible = 0
     parts = []
     for group in groups:
@@ -528,7 +531,7 @@ def _calculate_one(calc_input: CalcInput, rules: list[RuleRow]) -> CalcResult:
     used = [fixed, ratio] + policy.used_rows + standards
     warnings = list(std_warnings)
 
-    # 한도: 통원 1일당(5세대 비중증) 또는 1회당. 3대비급여에는 이 줄이 없다.
+    # 한도: 통원 1일당(5세대 비중증) 또는 1회당. 3대비급여·5세대 비중증 MRI에는 이 줄이 없다.
     if cap_row:
         cap = item.outpatient_cap_krw if cap_row.value == "SUM_INSURED" else cap_row.value
         used.append(cap_row)
@@ -537,7 +540,7 @@ def _calculate_one(calc_input: CalcInput, rules: list[RuleRow]) -> CalcResult:
             amount = cap
             warnings.append("POLICY_VISIT_CAP")
 
-    # 3대비급여 연간 금액 한도: 이미 받은 금액을 알면 남은 금액까지, 모르면 한도 전체까지(리뷰 결정 18, 10장 6번).
+    # 연간 금액 한도(3대비급여·5세대 비중증 MRI): 이미 받은 금액을 알면 남은 금액까지, 모르면 한도 전체까지(리뷰 결정 18, 10장 6번).
     if policy.amount_cap_krw is not None and amount > policy.amount_cap_krw:
         formula = f"min({formula}, {policy.amount_cap_krw:,})"
         amount = policy.amount_cap_krw

@@ -307,7 +307,7 @@ class Gen5Test(unittest.TestCase):
     def test_copy_passes_including_public_standard_row(self):
         result, ds = self.drafts()
         self.assertTrue(result.passed, result.summary())
-        self.assertEqual(result.rows, 43)
+        self.assertEqual(result.rows, 46)  # 10/30 비중증 MRI 공제·한도 3줄 추가
         fsc = ds["FSC_G5_MANAGED_BENEFIT"].row
         self.assertEqual((fsc.doc_ids, fsc.evidence.doc_id, fsc.status), ([self.NEW], "FSC_GEN5_QA_2605", "verified"))
 

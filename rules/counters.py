@@ -53,6 +53,7 @@ def count_policy(rows: dict[str, RuleRow], ci: CalcInput, n_items: int, is_three
     """이번 담보의 약관 줄로 이력을 센다.
 
     - 3대비급여: 같은 묶음(도수·체외충격파·증식 등) 합산 연간 횟수·금액, 10회 단위 확인
+      (is_three: 치료마다 공제하고 연간 금액을 이력으로 세는 담보. 5세대 비중증 MRI도 같은 방식, calc.PER_ACT_COVERAGES)
     - 일반 비급여 통원: 연 100회(5세대 비중증 100일). 이력을 모르면 세지 않고 계산한다(10장 19번)
     """
     out = PolicyCount()

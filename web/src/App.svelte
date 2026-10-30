@@ -414,7 +414,6 @@
                 {answer}
                 {meta}
                 print={view === 'result' && !reduced()}
-                oncite={(layer, j) => answerView?.openCite(layer, j)}
               />
             {/key}
           </div>

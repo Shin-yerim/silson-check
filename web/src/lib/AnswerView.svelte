@@ -145,9 +145,10 @@
         <!-- 본문: 서버 줄('
 ')을 묶음으로. 이름표·본문은 서버 문장을 그대로 나눈 것이라 이어 붙이면 원문과 같아요 -->
         <div class="l-text">
-          {#each layerBlocks(l.text) as blk, bi (bi)}
+          <!-- ①은 아래 근거 원문 박스와 겹치는 단순 출처 안내 문장('이 내용은 약관 제3조…에서 규정하고 있습니다')만 숨겨요 -->
+          {#each layerBlocks(l.text, { dropSourceNotes: l.layer === 'policy_amount' }).filter((b) => b.lines.some((x) => !x.hidden)) as blk, bi (bi)}
             <div class="blk {blk.kind}">
-              {#each blk.lines as ln, li (li)}
+              {#each blk.lines.filter((x) => !x.hidden) as ln, li (li)}
                 <p class="ln {ln.kind}">{#if ln.label}<b class="lb">{ln.label}</b>{/if}<span class="bd">{ln.body}</span></p>
               {/each}
             </div>

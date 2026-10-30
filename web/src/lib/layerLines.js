@@ -66,8 +66,42 @@ const OPENS = new Set(['lead', 'excluded', 'formula', 'counter', 'basis', 'conte
 // 일반 줄이 이어 붙는 묶음: 계산식 뒤 설명, 조건 머리 뒤 조건 줄, 근거 원문 뒤 이어지는 줄
 const CONTINUES = new Set(['formula', 'conditional', 'source']);
 
-/** 층 본문 → 묶음 목록 [{ kind, lines: [{kind,label,body,text}] }]. 모든 줄을 원래 순서대로 한 번씩 담아요. */
-export function layerBlocks(text) {
+// ---- ① 본문의 단순 출처 안내 문장(10/30 화면 중복 정리) ----
+// 예: '이 내용은 약관 제3조(보장종목별 보상내용)에서 규정하고 있습니다. [약관 인쇄 95쪽]'
+// 같은 조항·쪽은 아래 근거 원문 박스(문서명·인쇄 쪽·조항)가 이미 보여 줘서 화면에서만 숨겨요. 서버 응답은 그대로예요.
+// 문장 전체가 '(이 내용은·관련) 약관 제N조(…)…에(서) 규정·명시·확인…'뿐일 때만 숨겨요. 조항 뒤에 보상 조건·계산·금액 같은
+// 내용이 오면(예: '…에서 단순한 피로에 대한 치료는 보상하지 않는다고 명시') 그 문장은 남겨요.
+const ARTICLE_TAIL = String.raw`(?:\s*(?:\([^()]{0,40}\)|[①-⑳]|제?\s*\d+\s*(?:호|항|목)|[0-9가-힣]{0,8}(?:급여|비급여|실손의료비)|특별약관\s*\d?|[<＜]표\s*\d+[>＞]|이하|및|·|,))*`;
+const ARTICLE = String.raw`제\s*\d+\s*조(?:의\s*\d+)?${ARTICLE_TAIL}`;
+const SOURCE_NOTE_RE = new RegExp(
+  // 앞: '이 내용은', '해당 내용은', '관련 약관 내용은', '이와 관련된 약관 근거는', '이 계산은', '이는' … (없어도 됨)
+  String.raw`^(?:(?:이와\s*관련된|관련된?|이|이러한|해당|위)\s*(?:내용|사항|조건|기준|규정|계산|약관\s*근거|약관\s*내용)?\s*(?:은|는|이|가)?\s+|이는\s+)?` +
+    String.raw`(?:관련\s+)?(?:약관\s*(?:의\s*)?(?:내용|근거)?\s*(?:은|는)?\s*)?` +
+    // 조항: '제3조(보장종목별 보상내용) (2) 질병비급여 ③ 17호', '제3조(…)와 제5조(…)'
+    String.raw`${ARTICLE}(?:\s*(?:와|과|및)\s*${ARTICLE})*\s*(?:에서|에|에서도)\s*` +
+    String.raw`(?:규정|명시|기재|확인|명기|안내|근거)(?<tail>[^.!?\[\]]{0,20})[.!?]?$`,
+);
+// 동사 뒤에 내용이 이어지면 출처 안내가 아니에요('…에 근거하여 30,000원을 공제해요', '…에 명시된 대로 보상하지 않아요')
+const CONTENT_TAIL_RE = /\d|공제|지급|한도|금액|횟수|차감|보상하|보상되|보상받|보장되|보장받|적용되|제외/;
+// 문장 하나 + 그 뒤의 출처 표시([약관 인쇄 95쪽]) + 공백. 이어 붙이면 원래 줄과 같아요. '26.02'처럼 바로 글자가 오는 마침표는 끊지 않아요.
+const PIECE_RE = /[\s\S]*?[.!?](?=\s|\[|$)(?:\s*\[[^\]\n]*\])*\s*|[\s\S]+$/g;
+
+/** 줄을 문장 조각으로. 조각을 이어 붙이면 원래 줄과 같아요. */
+export function sentencePieces(text) {
+  return String(text ?? '').match(PIECE_RE) ?? [];
+}
+
+/** 출처 표시와 앞뒤 공백을 뗀 문장이 단순 출처 안내인지 */
+export function isSourceNote(piece) {
+  const core = piece.replace(/(?:\s*\[[^\]\n]*\])+\s*$/, '').trim();
+  const m = core.match(SOURCE_NOTE_RE);
+  return Boolean(m) && !CONTENT_TAIL_RE.test(m.groups.tail);
+}
+
+/** 층 본문 → 묶음 목록 [{ kind, lines: [{kind,label,body,text,hidden?,dropped?}] }]. 모든 줄을 원래 순서대로 한 번씩 담아요.
+ * dropSourceNotes: 머리말 없는 일반 줄(LLM 문장)에서 단순 출처 안내 문장을 숨겨요(① 층에서만 씀). 숨긴 문장은 dropped에,
+ * 남은 글은 body에 담아요(남은 조각은 원문 그대로). 줄 전체가 출처 안내뿐이면 hidden이에요. */
+export function layerBlocks(text, { dropSourceNotes = false } = {}) {
   const blocks = [];
   let cur = null;
   const open = (kind, line) => {
@@ -76,6 +110,15 @@ export function layerBlocks(text) {
   };
   for (const raw of String(text ?? '').split('\n')) {
     const line = classifyLine(raw);
+    if (dropSourceNotes && line.kind === 'plain') {
+      const pieces = sentencePieces(raw);
+      const dropped = pieces.filter(isSourceNote);
+      if (dropped.length) {
+        line.dropped = dropped;
+        line.body = pieces.filter((p) => !isSourceNote(p)).join('').trimEnd();
+        line.hidden = line.body.trim() === '';
+      }
+    }
     const k = line.kind;
     if (OPENS.has(k)) {
       // 판단이나 횟수 줄이 연달아 오면 한 묶음으로

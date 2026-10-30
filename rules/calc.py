@@ -52,6 +52,8 @@ STANDARD_WARNINGS = {"FSS_ESWT": "FSS_ESWT_APPLIES"}
 
 # 관리급여 도수치료 묶음(복지부). 이 줄들이 걸리는 진료일(7/1 이후, 시행일은 규칙표 visit_from)이면 영수증 칸으로 나눈다(CONTRACT 4.8 표).
 MANAGED_DOSU_GROUP = "MOHW_DOSU"
+# 그 묶음에서 개인적 필요 도수치료의 실손 미적용 줄(복지부 Q&A Q7)의 규칙 종류. 비급여 칸 결과의 근거다.
+MANAGED_PERSONAL_PARAM = "excluded"
 
 # 관리급여 본인부담금을 실손에서 급여로 보상한다는 줄(금융위 5세대 Q&A 6번). 규칙표 doc_ids에 적은 판(5세대)에만 걸린다.
 MANAGED_BENEFIT_PARAM = "covered_as_benefit"
@@ -163,14 +165,18 @@ def _standard_rows(rules: list[RuleRow], ci: CalcInput) -> list[RuleRow]:
     """진료일·치료로 걸리는 기준·안내 줄(금감원 체외충격파 기준, 복지부 관리급여 도수치료 등).
     - doc_ids에 약관 판을 적은 줄은 그 판에만 건다(금융위 5세대 Q&A는 5세대 설명 자료라 4세대에는 걸지 않음).
     - 급여 보상 줄은 영수증 급여 칸일 때만 건다. 비급여 0원 결과의 근거에 붙으면 보상된다고 읽힐 수 있다.
-    - 급여기준 줄은 그 고시가 다루는 부위일 때만 건다(척추 MRI 고시는 척추). 부위를 모르면 걸지 않고 되묻지도 않는다."""
+    - 급여기준 줄은 그 고시가 다루는 부위일 때만 건다(척추 MRI 고시는 척추). 부위를 모르면 걸지 않고 되묻지도 않는다.
+    - 관리급여 도수 묶음에서 개인적 필요 줄(복지부 Q&A Q7)은 급여 칸이 아닐 때만, 나머지(횟수·본인부담률)는 비급여 칸이 아닐 때만
+      건다. 비급여 도수 결과의 근거에 급여 횟수 줄(Q9–Q11)이 붙었다(10/29 PR #50 규칙 담당께, 정답 Q15·Q23)."""
     v = ci.visit
     versions = {d for r in rules if r.layer == "policy" for d in r.doc_ids}
     parts = {p for it in v.all_items() for p in it.body_parts or []}
     return [r for r in rules if r.layer != "policy" and _applies(r, v.treatment, v.visit_date)
             and (ci.doc_id in r.doc_ids or not versions & set(r.doc_ids))
             and (r.param != MANAGED_BENEFIT_PARAM or v.billing_category == "benefit")
-            and (r.param != CRITERIA_PARAM or _criteria(r)[1] in parts)]
+            and (r.param != CRITERIA_PARAM or _criteria(r)[1] in parts)
+            and (r.counter_group != MANAGED_DOSU_GROUP
+                 or v.billing_category != ("benefit" if r.param == MANAGED_PERSONAL_PARAM else "nonbenefit"))]
 
 
 def _coverage_item(ci: CalcInput, coverage: str):

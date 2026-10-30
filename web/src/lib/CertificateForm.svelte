@@ -69,8 +69,26 @@
   async function onFile(event) {
     const input = event.currentTarget; // await 뒤에는 event.currentTarget이 비어서 미리 잡아 둬요
     const file = input.files?.[0];
+    input.value = '';
+    await readFile(file);
+  }
+
+  // 끌어다 놓기: 파일 고르기와 같은 길로 읽어요.
+  let dragOver = $state(false);
+  function onDrop(event) {
+    event.preventDefault();
+    dragOver = false;
+    if (reading) return;
+    readFile(event.dataTransfer?.files?.[0]);
+  }
+
+  async function readFile(file) {
     readError = '';
     if (!file) return;
+    if (file.type !== 'application/pdf' && !file.name.toLowerCase().endsWith('.pdf')) {
+      readError = 'PDF 파일만 올릴 수 있어요.';
+      return;
+    }
     reading = true;
     try {
       const res = await api.readCertificate(file);
@@ -79,10 +97,10 @@
     } catch (e) {
       readCert = null;
       readNote = null;
-      readError = e.message;
+      // 서버가 이유를 말해 주면 그대로, 상태 코드뿐이면 다음에 할 일을 붙여요.
+      readError = /^서버 오류\(\d+\)$/.test(e.message) ? `증권을 읽지 못했어요(${e.message}). 아래에서 상품명을 골라 직접 입력해 주세요.` : e.message;
     } finally {
       reading = false;
-      input.value = '';
     }
   }
 
@@ -107,8 +125,11 @@
 <div class="block" bind:this={root}>
   <div class="upload" data-ask="ASK_CERTIFICATE" class:need={(need('ASK_CERTIFICATE') || need('ASK_VERSION_LABEL')) && !readCert}>
     {#if readCert}
-      <div class="note info">
-        <p>증권에서 담보 {readCert.coverages.length}개를 읽었어요. 올린 파일은 저장하지 않아요.</p>
+      <div class="read">
+        <div class="read-head">
+          <p><strong>증권에서 담보 {readCert.coverages.length}개를 읽었어요.</strong> 올린 파일은 저장하지 않아요.</p>
+          <button type="button" class="link" onclick={clearUpload}>증권 없이 직접 입력하기</button>
+        </div>
         <ul class="covlist">
           {#each readCert.coverages as c (c.code)}
             <li>
@@ -120,50 +141,57 @@
         {#if readNote?.unknown_coverages?.length}
           <p class="hint">담보로 알아보지 못한 줄: {readNote.unknown_coverages.join(', ')}</p>
         {/if}
-        <button type="button" class="link" onclick={clearUpload}>증권 없이 직접 입력하기</button>
       </div>
     {:else}
-      <label class="field">
-        <span>증권 PDF 올리기 (선택)</span>
-        <input type="file" accept="application/pdf" onchange={onFile} disabled={reading} />
+      <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+      <label
+        class="drop"
+        class:over={dragOver}
+        class:busy={reading}
+        ondragover={(e) => { e.preventDefault(); dragOver = true; }}
+        ondragleave={() => (dragOver = false)}
+        ondrop={onDrop}
+      >
+        <svg width="56" height="56" viewBox="0 0 56 56" aria-hidden="true"><rect x="10" y="5" width="30" height="40" rx="6" fill="#fff"/><path d="M17 16h16M17 23h16M17 30h10" stroke="#c9d3e0" stroke-width="2.4" stroke-linecap="round"/><circle cx="40" cy="40" r="12" fill="#1f5eff"/><path d="M40 46V34M35 39l5-5 5 5" stroke="#fff" stroke-width="2.6" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        <input class="visually-hidden" type="file" accept="application/pdf" onchange={onFile} disabled={reading} aria-describedby="cert-drop-sub" />
+        <span class="drop-text">
+          <strong>{reading ? '증권을 읽고 있어요…' : '증권 PDF 올리기'}</strong>
+          <small id="cert-drop-sub">담보·가입금액·통원 한도를 읽어요. 이름·주민번호는 읽지 않아요.</small>
+        </span>
+        <span class="drop-btn" aria-hidden="true">{reading ? '읽는 중' : '파일 고르기'}</span>
       </label>
-      <p class="hint">
-        {reading ? '증권을 읽고 있어요…' : '보장내용 쪽이 있는 증권이면 담보·가입금액·통원 한도를 읽어요. 이름·주민번호는 읽지 않아요.'}
-      </p>
-      {#if readError}<p class="note error">{readError}</p>{/if}
+      {#if readError}<p class="note error" role="alert">{readError}</p>{/if}
     {/if}
   </div>
 
   {#if readCert?.product_name}
-    <p class="hint">상품명(증권에서 읽음): <strong>{readCert.product_name}</strong></p>
+    <dl class="kv"><dt>상품명 (증권에서 읽음)</dt><dd>{readCert.product_name}</dd></dl>
   {:else}
-    <div class="row">
-      <label class="field grow" class:need={need('ASK_VERSION_LABEL') || need('ASK_CERTIFICATE')}>
-        <span>상품명</span>
-        <select bind:value={productChoice} onchange={onProductChange}>
-          {#each productNames as name (name)}
-            <option value={name}>{name}</option>
-          {/each}
-          <option value={DIRECT}>직접 입력</option>
-        </select>
-      </label>
-    </div>
+    <div class="or">또는 상품명 고르기</div>
+    <label class="field" class:need={need('ASK_VERSION_LABEL') || need('ASK_CERTIFICATE')}>
+      <span>상품명<em class="req">필수</em></span>
+      <select bind:value={productChoice} onchange={onProductChange} aria-describedby="product-hint">
+        {#each productNames as name (name)}
+          <option value={name}>{name}</option>
+        {/each}
+        <option value={DIRECT}>직접 입력</option>
+      </select>
+      <small class="hint" id="product-hint">증권 맨 위 상품명 끝의 (26.02) 같은 판 표시로 약관을 골라요.</small>
+    </label>
     {#if productChoice === DIRECT}
       <label class="field">
         <span>상품명 직접 입력</span>
         <input type="text" bind:value={productDirect} oninput={onProductChange} placeholder="예: KB손보 실손의료비보장보험(무배당)(26.05)" />
       </label>
     {/if}
-    <p class="hint">증권 맨 위에 적힌 상품명이에요. 끝의 (26.02) 같은 판 표시로 약관을 골라요. 몇 세대인지는 몰라도 돼요.</p>
   {/if}
 
   <details class="more" bind:open={moreOpen}>
-    <summary>증권 내용 직접 수정 (선택)</summary>
+    <summary>증권 내용 직접 수정<em class="opt">선택 · 모르면 그대로 두세요</em></summary>
     <div class="more-body">
-      <p class="hint">몰라도 괜찮아요. 비워 두거나 기본값 그대로 두면 돼요.</p>
       <div class="row">
-        <label class="field grow"><span>보험사</span><input type="text" bind:value={insurer} /></label>
-        <label class="field grow" data-ask="ASK_CONTRACT_DATE" class:need={(need('ASK_CONTRACT_DATE') || need('ASK_REJOIN_DATE')) && !contractDate}><span>가입일(계약일) · 모르면 비워 두세요</span><input type="date" bind:value={contractDate} min="2000-01-01" max="2030-12-31" /></label>
+        <label class="field"><span>보험사</span><input type="text" bind:value={insurer} /></label>
+        <label class="field" data-ask="ASK_CONTRACT_DATE" class:need={(need('ASK_CONTRACT_DATE') || need('ASK_REJOIN_DATE')) && !contractDate}><span>가입일(계약일)</span><input type="date" bind:value={contractDate} min="2000-01-01" max="2030-12-31" /></label>
       </div>
       {#if readCert}
         <p class="hint">담보·가입금액·통원 한도는 올린 증권에서 읽은 값을 써요.</p>
@@ -189,16 +217,50 @@
 </div>
 
 <style>
-  .block { display: grid; gap: 12px; }
-  .upload { display: grid; gap: 6px; }
-  .row { display: flex; gap: 12px; flex-wrap: wrap; }
-  .grow { flex: 1 1 220px; }
-  .covlist { list-style: none; padding: 0; margin: 8px 0; display: grid; gap: 2px; }
-  .covlist li { display: flex; justify-content: space-between; gap: 12px; font-size: 14px; }
-  .num { font-variant-numeric: tabular-nums; color: var(--ink-soft); white-space: nowrap; }
-  .more { border-top: 1px solid var(--line); padding-top: 10px; }
-  .more summary { font-size: 14px; color: var(--ink-soft); }
-  .more-body { display: grid; gap: 12px; padding-top: 12px; }
-  .covs { border: 0; padding: 0; margin: 0; display: grid; gap: 4px; }
-  .covs legend { font-size: 14px; font-weight: 500; color: var(--ink-soft); margin-bottom: 4px; }
+  .block { display: grid; gap: 24px; }
+  .upload { display: grid; gap: 10px; }
+
+  /* 업로드 자리(시안 B-5): 연한 파랑 바탕, 점선, 오른쪽 '파일 고르기' */
+  .drop {
+    display: flex; gap: 18px; align-items: center; padding: 22px; border-radius: 16px; background: var(--brand-soft);
+    border: 1.5px dashed #a9bdf2; cursor: pointer; transition: border-color 150ms;
+  }
+  .drop:hover, .drop.over { border-color: var(--brand); }
+  .drop:focus-within { outline: 3px solid color-mix(in srgb, var(--brand) 45%, transparent); outline-offset: 3px; }
+  .drop.busy { cursor: progress; }
+  .drop svg { flex: none; }
+  .drop-text { flex: 1; min-width: 0; }
+  .drop-text strong { display: block; font-size: 18px; font-weight: 800; }
+  .drop-text small { display: block; font-size: 16px; color: var(--ink-2); margin-top: 2px; }
+  .drop-btn { flex: none; background: var(--surface); color: var(--brand-deep); border-radius: 999px; padding: 9px 16px; font-weight: 750; font-size: 16px; }
+
+  .or { display: flex; align-items: center; gap: 12px; color: var(--ink-3); font-size: 14px; font-weight: 600; }
+  .or::before, .or::after { content: ''; flex: 1; height: 1px; background: var(--line); }
+
+  .read { background: var(--soft); border-radius: 16px; padding: 18px 20px; display: grid; gap: 10px; font-size: 16px; }
+  .read-head { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; flex-wrap: wrap; }
+  .covlist { list-style: none; padding: 0; margin: 0; display: grid; gap: 4px; }
+  .covlist li { display: flex; justify-content: space-between; gap: 12px; }
+  .num { color: var(--ink-3); white-space: nowrap; }
+
+  .kv { margin: 0; display: grid; gap: 2px; }
+  .kv dt { color: var(--ink-3); font-size: 14px; font-weight: 600; }
+  .kv dd { margin: 0; font-weight: 700; }
+
+  .row { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px; }
+  .more { border-top: 1px solid var(--line); padding-top: 18px; }
+  .more summary { font-size: 16px; font-weight: 700; display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; }
+  .more summary::before { content: '+'; color: var(--ink-3); width: 12px; }
+  .more[open] summary::before { content: '−'; }
+  .more summary::-webkit-details-marker { display: none; }
+  .more-body { display: grid; gap: 20px; padding-top: 18px; }
+  .covs { border: 0; padding: 0; margin: 0; display: grid; gap: 6px; }
+  .covs legend { font-size: 16px; font-weight: 700; margin-bottom: 8px; padding: 0; }
+
+  @media (max-width: 640px) {
+    .drop { flex-direction: column; align-items: stretch; }
+    .drop svg { display: none; }
+    .drop-btn { text-align: center; }
+    .row { grid-template-columns: 1fr; }
+  }
 </style>

@@ -407,6 +407,10 @@ def _calculate_one(calc_input: CalcInput, rules: list[RuleRow]) -> CalcResult:
     if asks:
         return _result(ci, standards, amount_status="needs_input", ask_back=asks + std_asks, warnings=std_warnings)
     rows = _rows_for(rules, ci, coverage)
+    # 되묻기로 끝나도 담보는 정해졌으니 그 담보의 약관 줄(공제·한도)을 근거로 함께 돌려준다. 금액은 내지 않는다.
+    # 근거가 비면 답변의 근거 고르기가 검색 순위만으로 골라 담보 조항이 밀린다(10/29 Q16 무릎 비급여 주사: p.79가 2위).
+    # 면책 줄은 면책으로 판정할 때만 근거다(아래 피로·제외 분기).
+    terms = [r for p, r in rows.items() if not p.startswith("excluded")]
     # 약관 '보상하지 않는 사항' 1호 가목: 단순한 피로·권태로 업무·일상생활에 지장이 없으면 보상하지 않는다(v0.4, 정답 Q17).
     if v.disease in FATIGUE_DISEASES and FATIGUE_PARAM in rows:
         return _result(ci, [rows[FATIGUE_PARAM]] + standards, amount_status="not_covered", reason="NC_POLICY_EXCLUSION",
@@ -418,7 +422,7 @@ def _calculate_one(calc_input: CalcInput, rules: list[RuleRow]) -> CalcResult:
         return _result(ci, [rows["excluded"]] + standards, amount_status="not_covered", reason=EXCLUSION_REASONS[coverage],
                        coverage=coverage, warnings=std_warnings)
     if ci.coverages is None:
-        return _result(ci, standards, amount_status="needs_input", coverage=coverage,
+        return _result(ci, terms + standards, amount_status="needs_input", coverage=coverage,
                        ask_back=["ASK_COVERAGES"] + std_asks, warnings=std_warnings)
     item = _coverage_item(ci, coverage)
     if item is None:
@@ -432,7 +436,7 @@ def _calculate_one(calc_input: CalcInput, rules: list[RuleRow]) -> CalcResult:
                        warnings=std_warnings, ask_back=std_asks)
     cap_row = next((rows[p] for p in CAP_PARAMS if p in rows), None)
     if cap_row and cap_row.value == "SUM_INSURED" and item.outpatient_cap_krw is None:
-        return _result(ci, standards, amount_status="needs_input", coverage=coverage,
+        return _result(ci, terms + standards, amount_status="needs_input", coverage=coverage,
                        ask_back=["ASK_SUM_INSURED"] + std_asks, warnings=std_warnings)
 
     # 7. 이전 치료 이력 세기(rules/counters.py). 연간 한도를 이미 다 썼으면 비용과 상관없이 보상 안 됨이 먼저다.
@@ -441,7 +445,7 @@ def _calculate_one(calc_input: CalcInput, rules: list[RuleRow]) -> CalcResult:
     policy = count_policy(rows, ci, len(items), is_three, three_treatments)
     cost_ask = ["ASK_COST"] if any(it.cost_krw is None for it in items) else []
     if policy.asks:
-        return _result(ci, standards, amount_status="needs_input", coverage=coverage,
+        return _result(ci, terms + standards, amount_status="needs_input", coverage=coverage,
                        ask_back=policy.asks + cost_ask + std_asks, warnings=std_warnings)
     if policy.limit_row is not None:
         return _result(ci, [policy.limit_row] + standards, amount_status="not_covered", reason="NC_ANNUAL_LIMIT_REACHED",
@@ -458,7 +462,7 @@ def _calculate_one(calc_input: CalcInput, rules: list[RuleRow]) -> CalcResult:
 
     # 계산에 필요한 칸이 비면 짐작하지 않고 되묻는다(AGENTS 6번). 주의 코드는 그대로 함께 돌려준다.
     if cost_ask:
-        return _result(ci, standards, amount_status="needs_input", coverage=coverage,
+        return _result(ci, terms + standards, amount_status="needs_input", coverage=coverage,
                        ask_back=cost_ask + std_asks, warnings=std_warnings, counters=counters)
 
     # 8. 공제: 'N만원과 보장대상의료비의 M% 중 큰 금액'. 원 미만 버림은 ratio_amount가 맡는다(2장 11번).

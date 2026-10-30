@@ -1,21 +1,18 @@
 <script>
   // 오른쪽 종이 영수증(시안 B-5). 입력하는 동안은 '진료비 영수증', 답이 오면 '보험금 계산 내역'이 돼요.
-  // 금액·계산식·근거는 서버 답(breakdown, ① 층 citations) 그대로예요. 공제 줄에 특정 조항을 짐작해 붙이지 않고,
-  // ① 근거 목록을 누르면 오른쪽 ① 근거의 원문으로 데려가요(oncite).
+  // 금액·계산식은 서버 답(breakdown) 그대로예요. 약관 근거 목록은 오른쪽 '근거와 주의할 점'의 ① 근거 원문에만 보여 줘요(중복 표시 정리).
   import { won, shortName } from './api.js';
 
   // phase: draft | loading | done. visit: 지금까지 적은 진료 정보(진료일·치료·부위·진료비). version: 판 목록의 한 줄.
-  let { phase = 'draft', visit = null, version = null, answer = null, meta, print = false, oncite = () => {} } = $props();
+  let { phase = 'draft', visit = null, version = null, answer = null, meta, print = false } = $props();
 
   const num = (n) => Number(n).toLocaleString('ko-KR');
   const b = $derived(answer?.breakdown ?? null);
   const st = $derived(answer?.amount_status ?? null);
   const computed = $derived(answer?.amount_krw !== null && answer?.amount_krw !== undefined);
   const askCodes = $derived((answer?.asks ?? []).map((q) => q.code));
-  const cites = $derived(answer?.layers.find((l) => l.layer === 'policy_amount')?.citations ?? []);
   const treat = $derived(visit?.treatment ? shortName(meta.treatment[visit.treatment]) : '');
   const parts = $derived((visit?.parts ?? []).map((p) => shortName(meta.body_part[p])).join(', '));
-  const where = (c) => [c.page_printed ? `인쇄 ${c.page_printed}쪽` : c.page_pdf ? `PDF ${c.page_pdf}쪽` : '', c.article].filter(Boolean).join(' · ');
   // 계산 내역은 한 줄씩 인쇄되듯 나타나요(영수증이 자리를 잡은 뒤)
   const at = (i) => (print ? `animation-delay:${300 + i * 120}ms` : undefined);
 </script>
@@ -84,26 +81,15 @@
         <span class="p-note">계산 결과가 파란 카드의 예상 보험금이에요.</span>
       </div>
     {:else if computed}
-      <p class="p-note">같은 날 받은 치료마다 공제를 따로 해서, 치료별 계산식은 오른쪽 ① 약관에 있어요.</p>
+      <p class="p-note">같은 날 받은 치료마다 공제를 따로 해서, 치료별 계산식은 아래 '① 약관상 예상 금액'에서 확인할 수 있어요.</p>
     {:else}
       <dl class="p-rows">
         <div class="p-row money" class:print style={at(1)}><dt>낸 진료비</dt><dd>{#if visit?.cost}<span class="fig">{num(visit.cost)}</span>원{:else if askCodes.includes('ASK_COST')}<span class="gap">빈칸</span>{:else}{@render muted('—')}{/if}</dd></div>
         <div class="p-row money" class:print style={at(2)}><dt>공제금액</dt><dd>{@render muted(st === 'needs_input' ? '계산 보류' : '계산하지 않음')}</dd></div>
       </dl>
-      <p class="p-note" class:print style={at(3)}>{st === 'needs_input' ? `필요한 정보 ${askCodes.length}개가 비어 있어 계산하지 않았어요.` : '판정 이유는 ① 약관 근거에 있어요.'}</p>
+      <p class="p-note" class:print style={at(3)}>{st === 'needs_input' ? `필요한 정보 ${askCodes.length}개가 비어 있어 계산하지 않았어요.` : "판정 이유는 아래 '① 약관상 예상 금액'에서 확인할 수 있어요."}</p>
     {/if}
-    <hr class="p-cut" />
-    <div class="p-calc" class:print style={at(5)}>
-      <b>① 약관 근거</b>
-      <ul class="p-cites">
-        {#each cites as c, j (j)}
-          <li><button type="button" onclick={() => oncite('policy_amount', j)}><span>{where(c) || c.title}</span><span>원문 ›</span></button></li>
-        {:else}
-          <li><button type="button" onclick={() => oncite('policy_amount', -1)}><span>근거 문서 없음 · ① 약관 설명 보기</span><span>›</span></button></li>
-        {/each}
-      </ul>
-    </div>
-    {#if computed && askCodes.length}<p class="p-note" class:print style="margin-top:10px;{at(6) ?? ''}">정보 {askCodes.length}개를 더 알려 주시면 다시 계산해요.</p>{/if}
+    {#if computed && askCodes.length}<p class="p-note" class:print style="margin-top:10px;{at(5) ?? ''}">정보 {askCodes.length}개를 더 알려 주시면 다시 계산해요.</p>{/if}
   {/if}
 </article>
 
@@ -141,10 +127,6 @@
   .p-formula { font-family: var(--mono); font-size: 14px; background: var(--p-tint); padding: 8px 10px; border-radius: 3px; }
   .p-note { font-size: 14px; color: var(--p-ink-2); line-height: 1.55; }
   .p-rows + .p-note { margin-top: 8px; }
-  .p-cites { list-style: none; margin: 2px 0 0; padding: 0; display: grid; gap: 2px; }
-  .p-cites button { width: 100%; text-align: left; border: 0; background: none; padding: 6px 0; cursor: pointer; font-size: 14px; line-height: 1.5; color: var(--brand-deep); font-weight: 650; display: flex; justify-content: space-between; gap: 10px; }
-  .p-cites button:hover span:first-child { text-decoration: underline; text-underline-offset: 3px; }
-  .p-cites button span:last-child { flex: none; color: var(--p-ink-2); }
   .p-skel { display: inline-block; height: 1em; width: 84px; border-radius: 3px; background: #ece5d3; vertical-align: middle; animation: pulse 1.1s ease-in-out infinite; }
   @keyframes pulse { 50% { opacity: 0.45; } }
   .print { animation: print 360ms var(--ease) both; }

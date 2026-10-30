@@ -27,7 +27,7 @@ from typing import Annotated, Iterable, Literal, TypeVar, get_args
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
-SCHEMA_VERSION = "0.6"
+SCHEMA_VERSION = "0.7"
 CONTRACT_PATH = Path(__file__).with_name("CONTRACT.md")
 
 
@@ -200,6 +200,7 @@ WarningCode = Literal[
     "FSS_ESWT_APPLIES", "FSS_ESWT_NOT_INDICATION", "FSS_ESWT_PART_LIMIT", "FSS_ESWT_TOTAL_LIMIT",
     "FSS_ESWT_WEEKLY", "FSS_ESWT_SAME_SESSION", "FSS_ESWT_CONTRAINDICATION", "FSS_MANUAL_APPLIES",
     "DOSU_MANAGED_BENEFIT", "DOSU_PERSONAL_NONBENEFIT", "DOSU_MANAGED_LIMIT", "MANAGED_UNCONFIRMED",
+    "HIRA_SPINE_MRI_CRITERIA",
 ]
 WARNING_INFO: dict[str, tuple[str, str]] = {  # 코드: (문서 층, 뜻)
     "POLICY_REVIEW_10": ("policy", "3대비급여(4세대·5세대 중증): 도수·체외충격파·증식치료(5세대는 근골격계 이학요법·체외충격파)를 합쳐 10회를 넘기면 10회 단위로 증상 개선 확인이 필요해요. 5세대 약관은 확인 방법(관절가동범위·통증척도·근력검사 등)도 적어요"),
@@ -218,6 +219,7 @@ WARNING_INFO: dict[str, tuple[str, str]] = {  # 코드: (문서 층, 뜻)
     "DOSU_PERSONAL_NONBENEFIT": ("notice", "7/1 이후 비급여 도수치료는 피로회복·체형교정 같은 개인적 필요로 분류돼 실손이 적용되지 않아요. 치료 목적이었다면 병원에 청구 구분을 확인하세요"),
     "DOSU_MANAGED_LIMIT": ("notice", "관리급여 도수치료는 1일 1회·주 2회·연 15회(예외 24회)까지예요. 넘는 횟수는 병원이 급여로 청구할 수 없어요"),
     "MANAGED_UNCONFIRMED": ("notice", "관리급여(영수증 급여 칸)로 받은 도수치료를 실손에서 어떻게 보상하는지 이 약관에는 정해진 문장이 없어요. 보험사 확인이 필요해요"),
+    "HIRA_SPINE_MRI_CRITERIA": ("notice", "척추 MRI는 심평원 급여기준에 맞으면 건강보험 급여, 맞지 않으면 비급여예요. 퇴행성 질환은 명백한 신경학적 이상 증상과 진료 결과 이상 소견을 기록한 경우에만 급여예요"),
 }
 
 AskCode = Literal[
@@ -298,7 +300,7 @@ RuleParam = Literal[
     "deductible_fixed_krw", "deductible_ratio", "deductible_copay_rate", "cap_per_visit_krw", "cap_per_day_krw",
     "annual_amount_krw", "annual_count", "annual_visit_limit", "first_block_count", "review_block_count",
     "weekly_count", "daily_count", "part_annual_count", "same_session_one_part", "excluded", "excluded_simple_fatigue",
-    "requires_severe", "copay_rate", "covered_as_benefit",
+    "requires_severe", "copay_rate", "covered_as_benefit", "benefit_criteria",
 ]
 RULE_PARAM_LABELS = {
     "deductible_fixed_krw": "공제 정액 (예: 30000). 공제 = 정액과 비율 금액 중 큰 금액",
@@ -320,6 +322,7 @@ RULE_PARAM_LABELS = {
     "requires_severe": "산정특례 대상 질환일 때만 보상 (true)",
     "copay_rate": "건강보험 본인부담률 (관리급여 0.95)",
     "covered_as_benefit": "관리급여 본인부담금을 실손에서 급여로 보상 (true). doc_ids에 적은 판에만 걸린다 (5세대, 금융위 5세대 Q&A 6번)",
+    "benefit_criteria": "건강보험 급여기준이 있는 치료: 기준에 맞으면 급여, 아니면 비급여 (true). 금액은 바꾸지 않고 ②층 주의만 붙인다 (심평원 척추 MRI 고시)",
 }
 RuleUnit = Literal["krw", "ratio", "count", "bool"]
 

@@ -5,8 +5,8 @@ calculate() 안의 순서(위에서 결과가 정해지면 바로 돌려준다):
   1. 입력 조건: 입원 → OOS_INPATIENT, 판·세대 모름 → ASK_CERTIFICATE(+ 판과 무관한 입원/통원·치료·진료일·이력 되묻기),
      입원/통원 모름 → ASK_VISIT_TYPE, 치료 모름 → ASK_TREATMENT
   2. 같은 날 치료·영수증 칸·면책 여부가 다른 항목 → 항목 묶음마다 1~8을 따로 계산해 합친다(_combine)
-  3. 기준·안내 줄(금감원·복지부)로 주의 코드 붙이기. 진료일을 몰라 시행일 전후를 못 가르면 ASK_VISIT_DATE
-  4. 7/1 이후 도수치료면 영수증 칸으로 결과 확정(CONTRACT 4.8 표)
+  3. 기준·안내 줄(금감원·복지부·심평원)로 주의 코드 붙이기. 진료일을 몰라 시행일 전후를 못 가르면 ASK_VISIT_DATE
+  4. 7/1 이후 도수치료면 영수증 칸으로 결과 확정(CONTRACT 4.8 표). 급여 칸 MRI는 급여 통원(NCALC_BENEFIT_OUTPATIENT)
   5. 담보 고르기(영수증 칸·중증·원인 모르면 ASK) → 약관 면책(단순 피로)이면 NC_POLICY_EXCLUSION, 약관 제외 항목이면 NC_GEN5_NONSEVERE_EXCLUDED → 가입 확인(ASK_COVERAGES / NC_NO_COVERAGE)
   6. 그 담보의 약관 줄 모으기(공제 줄이 없으면 NCALC_OUT_OF_CALC_RANGE, 통원 가입금액 빈칸이면 ASK_SUM_INSURED)
   7. 이전 치료 이력 세기(rules/counters.py): 3대비급여 이력 모름 → ASK_HISTORY, 연간 한도 소진 → NC_ANNUAL_LIMIT_REACHED,
@@ -14,7 +14,7 @@ calculate() 안의 순서(위에서 결과가 정해지면 바로 돌려준다):
   8. 공제(일반 통원은 같은 날 비용을 합쳐 한 번, 3대비급여는 치료마다) → 통원 1회·1일 한도 → 3대비급여 연간 금액 한도 → CalcResult
 
 숫자(공제액·비율·한도·시행일)는 코드에 쓰지 않고 규칙표에서 읽는다. 아직 다루지 않는 범위는 조용히 틀리지 않도록 CalcNotSupported를 낸다.
-아직 안 한 것: 같은 날 다른 치료 중 일부만 계산 범위 밖인 경우(그때는 CalcNotSupported), 단순 피로 밖의 약관 면책, 급여 통원.
+아직 안 한 것: 같은 날 다른 치료 중 일부만 계산 범위 밖인 경우(그때는 CalcNotSupported), 단순 피로 밖의 약관 면책, 급여 통원 금액(급여 칸 MRI·7/1 이후 급여 도수는 금액 없이 안내만).
 """
 
 import sys
@@ -52,9 +52,20 @@ STANDARD_WARNINGS = {"FSS_ESWT": "FSS_ESWT_APPLIES"}
 
 # 관리급여 도수치료 묶음(복지부). 이 줄들이 걸리는 진료일(7/1 이후, 시행일은 규칙표 visit_from)이면 영수증 칸으로 나눈다(CONTRACT 4.8 표).
 MANAGED_DOSU_GROUP = "MOHW_DOSU"
+# 그 묶음에서 개인적 필요 도수치료의 실손 미적용 줄(복지부 Q&A Q7)의 규칙 종류. 비급여 칸 결과의 근거다.
+MANAGED_PERSONAL_PARAM = "excluded"
 
 # 관리급여 본인부담금을 실손에서 급여로 보상한다는 줄(금융위 5세대 Q&A 6번). 규칙표 doc_ids에 적은 판(5세대)에만 걸린다.
 MANAGED_BENEFIT_PARAM = "covered_as_benefit"
+
+# 급여기준 줄(규칙 종류 benefit_criteria)의 근거 문서 → (주의 코드, 그 고시가 다루는 부위). 금액은 바꾸지 않고 ②층 주의만 붙인다.
+# 규칙표에 부위 칸이 없어 부위를 여기에 둔다. 심평원 척추 MRI 고시는 척추만 다뤄, 무릎 MRI에 붙으면 엉뚱한 근거가 된다(10/28).
+CRITERIA_PARAM = "benefit_criteria"
+CRITERIA_WARNINGS = {"HIRA_MRI_SPINE_2401": ("HIRA_SPINE_MRI_CRITERIA", "spine")}
+
+# 영수증 급여 칸이면 멈추지 않고 급여 통원(NCALC_BENEFIT_OUTPATIENT)으로 돌려주는 치료. 금액은 계산하지 않지만 보상 대상이라
+# 안내로 답하고, 그래야 답변이 검색까지 가서 ②층에 급여기준 고시가 붙는다(10/28 팀 결정). 다른 급여 치료는 아직 CalcNotSupported.
+BENEFIT_OUTPATIENT_TREATMENTS = {"mri"}
 
 # (세대, 중증 여부, 원인) → 비급여 통원 담보. 5세대 비중증은 특약2. 정답 문항을 하나씩 통과시키며 칸을 늘린다.
 NONBENEFIT_COVERAGE = {
@@ -143,15 +154,29 @@ def _rows_for(rules: list[RuleRow], ci: CalcInput, coverage: str) -> dict[str, R
     return out
 
 
+def _criteria(r: RuleRow) -> tuple[str, str]:
+    """급여기준 줄의 (주의 코드, 부위). 정하지 않은 문서면 조용히 넘기지 않고 규칙표 오류로 멈춘다."""
+    if r.evidence.doc_id not in CRITERIA_WARNINGS:
+        raise RuleTableError(f"{r.rule_id}: 급여기준 줄의 주의 코드·부위가 정해지지 않았어요(rules/calc.py CRITERIA_WARNINGS)")
+    return CRITERIA_WARNINGS[r.evidence.doc_id]
+
+
 def _standard_rows(rules: list[RuleRow], ci: CalcInput) -> list[RuleRow]:
     """진료일·치료로 걸리는 기준·안내 줄(금감원 체외충격파 기준, 복지부 관리급여 도수치료 등).
     - doc_ids에 약관 판을 적은 줄은 그 판에만 건다(금융위 5세대 Q&A는 5세대 설명 자료라 4세대에는 걸지 않음).
-    - 급여 보상 줄은 영수증 급여 칸일 때만 건다. 비급여 0원 결과의 근거에 붙으면 보상된다고 읽힐 수 있다."""
+    - 급여 보상 줄은 영수증 급여 칸일 때만 건다. 비급여 0원 결과의 근거에 붙으면 보상된다고 읽힐 수 있다.
+    - 급여기준 줄은 그 고시가 다루는 부위일 때만 건다(척추 MRI 고시는 척추). 부위를 모르면 걸지 않고 되묻지도 않는다.
+    - 관리급여 도수 묶음에서 개인적 필요 줄(복지부 Q&A Q7)은 급여 칸이 아닐 때만, 나머지(횟수·본인부담률)는 비급여 칸이 아닐 때만
+      건다. 비급여 도수 결과의 근거에 급여 횟수 줄(Q9–Q11)이 붙었다(10/29 PR #50 규칙 담당께, 정답 Q15·Q23)."""
     v = ci.visit
     versions = {d for r in rules if r.layer == "policy" for d in r.doc_ids}
+    parts = {p for it in v.all_items() for p in it.body_parts or []}
     return [r for r in rules if r.layer != "policy" and _applies(r, v.treatment, v.visit_date)
             and (ci.doc_id in r.doc_ids or not versions & set(r.doc_ids))
-            and (r.param != MANAGED_BENEFIT_PARAM or v.billing_category == "benefit")]
+            and (r.param != MANAGED_BENEFIT_PARAM or v.billing_category == "benefit")
+            and (r.param != CRITERIA_PARAM or _criteria(r)[1] in parts)
+            and (r.counter_group != MANAGED_DOSU_GROUP
+                 or v.billing_category != ("benefit" if r.param == MANAGED_PERSONAL_PARAM else "nonbenefit"))]
 
 
 def _coverage_item(ci: CalcInput, coverage: str):
@@ -386,8 +411,9 @@ def _calculate_one(calc_input: CalcInput, rules: list[RuleRow]) -> CalcResult:
     # 시행일이 있는 기준(7/1 관리급여·금감원 체외충격파)이 걸리는 치료인데 진료일을 모르면, 전후를 짐작하지 않고 되묻는다.
     if v.visit_date is None and any(r.visit_from or r.visit_to for r in standards):
         return CalcResult(amount_status="needs_input", ask_back=["ASK_VISIT_DATE"])
-    std_warnings = list(dict.fromkeys(STANDARD_WARNINGS[r.counter_group] for r in standards
-                                      if r.counter_group in STANDARD_WARNINGS))
+    std_warnings = list(dict.fromkeys([STANDARD_WARNINGS[r.counter_group] for r in standards
+                                       if r.counter_group in STANDARD_WARNINGS]
+                                      + [_criteria(r)[0] for r in standards if r.param == CRITERIA_PARAM and r.value]))
     parts = {p for it in items for p in it.body_parts or []}
     if len(parts) > 1 and any(r.param == "same_session_one_part" and r.value for r in standards):
         std_warnings.append("FSS_ESWT_SAME_SESSION")
@@ -401,12 +427,20 @@ def _calculate_one(calc_input: CalcInput, rules: list[RuleRow]) -> CalcResult:
     managed = _managed_dosu(ci, standards, std_warnings)
     if managed is not None:
         return managed
+    # 영수증 급여 칸 MRI는 급여 통원이다. 금액은 계산하지 않지만 보상 대상이라 멈추지 않는다(CONTRACT 4.8 표).
+    # 급여는 기본계약이라 5세대도 중증 여부를 묻지 않는다.
+    if v.billing_category == "benefit" and v.treatment in BENEFIT_OUTPATIENT_TREATMENTS:
+        return _result(ci, standards, amount_status="not_calculated", reason="NCALC_BENEFIT_OUTPATIENT", warnings=std_warnings)
 
     # 5. 담보 고르기와 가입 확인.
     coverage, asks = _pick_coverage(ci)
     if asks:
         return _result(ci, standards, amount_status="needs_input", ask_back=asks + std_asks, warnings=std_warnings)
     rows = _rows_for(rules, ci, coverage)
+    # 되묻기로 끝나도 담보는 정해졌으니 그 담보의 약관 줄(공제·한도)을 근거로 함께 돌려준다. 금액은 내지 않는다.
+    # 근거가 비면 답변의 근거 고르기가 검색 순위만으로 골라 담보 조항이 밀린다(10/29 Q16 무릎 비급여 주사: p.79가 2위).
+    # 면책 줄은 면책으로 판정할 때만 근거다(아래 피로·제외 분기).
+    terms = [r for p, r in rows.items() if not p.startswith("excluded")]
     # 약관 '보상하지 않는 사항' 1호 가목: 단순한 피로·권태로 업무·일상생활에 지장이 없으면 보상하지 않는다(v0.4, 정답 Q17).
     if v.disease in FATIGUE_DISEASES and FATIGUE_PARAM in rows:
         return _result(ci, [rows[FATIGUE_PARAM]] + standards, amount_status="not_covered", reason="NC_POLICY_EXCLUSION",
@@ -418,7 +452,7 @@ def _calculate_one(calc_input: CalcInput, rules: list[RuleRow]) -> CalcResult:
         return _result(ci, [rows["excluded"]] + standards, amount_status="not_covered", reason=EXCLUSION_REASONS[coverage],
                        coverage=coverage, warnings=std_warnings)
     if ci.coverages is None:
-        return _result(ci, standards, amount_status="needs_input", coverage=coverage,
+        return _result(ci, terms + standards, amount_status="needs_input", coverage=coverage,
                        ask_back=["ASK_COVERAGES"] + std_asks, warnings=std_warnings)
     item = _coverage_item(ci, coverage)
     if item is None:
@@ -432,7 +466,7 @@ def _calculate_one(calc_input: CalcInput, rules: list[RuleRow]) -> CalcResult:
                        warnings=std_warnings, ask_back=std_asks)
     cap_row = next((rows[p] for p in CAP_PARAMS if p in rows), None)
     if cap_row and cap_row.value == "SUM_INSURED" and item.outpatient_cap_krw is None:
-        return _result(ci, standards, amount_status="needs_input", coverage=coverage,
+        return _result(ci, terms + standards, amount_status="needs_input", coverage=coverage,
                        ask_back=["ASK_SUM_INSURED"] + std_asks, warnings=std_warnings)
 
     # 7. 이전 치료 이력 세기(rules/counters.py). 연간 한도를 이미 다 썼으면 비용과 상관없이 보상 안 됨이 먼저다.
@@ -441,7 +475,7 @@ def _calculate_one(calc_input: CalcInput, rules: list[RuleRow]) -> CalcResult:
     policy = count_policy(rows, ci, len(items), is_three, three_treatments)
     cost_ask = ["ASK_COST"] if any(it.cost_krw is None for it in items) else []
     if policy.asks:
-        return _result(ci, standards, amount_status="needs_input", coverage=coverage,
+        return _result(ci, terms + standards, amount_status="needs_input", coverage=coverage,
                        ask_back=policy.asks + cost_ask + std_asks, warnings=std_warnings)
     if policy.limit_row is not None:
         return _result(ci, [policy.limit_row] + standards, amount_status="not_covered", reason="NC_ANNUAL_LIMIT_REACHED",
@@ -458,7 +492,7 @@ def _calculate_one(calc_input: CalcInput, rules: list[RuleRow]) -> CalcResult:
 
     # 계산에 필요한 칸이 비면 짐작하지 않고 되묻는다(AGENTS 6번). 주의 코드는 그대로 함께 돌려준다.
     if cost_ask:
-        return _result(ci, standards, amount_status="needs_input", coverage=coverage,
+        return _result(ci, terms + standards, amount_status="needs_input", coverage=coverage,
                        ask_back=cost_ask + std_asks, warnings=std_warnings, counters=counters)
 
     # 8. 공제: 'N만원과 보장대상의료비의 M% 중 큰 금액'. 원 미만 버림은 ratio_amount가 맡는다(2장 11번).

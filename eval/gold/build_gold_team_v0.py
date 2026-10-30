@@ -1,4 +1,4 @@
-"""팀 정답 30문항 v0 → gold_team_v0.jsonl + gold_team_v0_검수표.md (문서·판 목록은 data/processed/의 정본을 읽음)
+"""팀 정답 32문항 v0 → gold_team_v0.jsonl + gold_team_v0_검수표.md (문서·판 목록은 data/processed/의 정본을 읽음)
 
     python build_gold_team_v0.py            (실손Check/schemas.py v0.3을 쓴다)
 
@@ -9,6 +9,8 @@
 - 7/1 이후 관리급여 도수치료는 팀 README 주의 3대로 '보험사 확인 필요'(NCALC_MANAGED_UNCONFIRMED)예요.
 - 구성(v7 9.1): 금액 10 · 확인 불가 2 · 보장 여부 5 · 버전 3 · 우선순위·경계 4 · 되묻기 3 · 거절 3. 모두 status=draft.
 - 2026-10-23 팀 결정 반영: Q02·Q05·Q18·Q30 문항 수정, Q15·Q20·Q23 기대 내용 보강, Q08·Q22·Q27은 초안 방침 확정(검수표 "팀 결정" 절).
+- 2026-10-28 팀 결정 B(근골격 MRI): 허리 MRI 2문항(Q31 금액·Q32 되묻기) 추가. 심평원 척추 MRI 급여기준 고시(HIRA_MRI_SPINE_2401)는
+  보조 근거. 기대값은 지금 계산 결과(PR #42 정재우 댓글 표)와 같음. 검수 전이라 status=draft.
 """
 import json
 import sys
@@ -26,6 +28,7 @@ from schemas import (  # noqa: E402
 G4N, G4O, G5 = "KB_4G_2602", "KB_4G_2401", "KB_5G_2607"
 FSS, FSS_PR, FSS_MAN = "FSS_ESWT_2607", "FSS_ESWT_PR_2606", "FSS_MANUAL_2601"
 MOHW_PR, MOHW_QA = "MOHW_MANUAL_PR_2607", "MOHW_MANUAL_QA_2607"
+HIRA_SPINE = "HIRA_MRI_SPINE_2401"
 AUTHOR = "정재우"
 RAW = "data/raw"
 
@@ -408,10 +411,44 @@ add(GoldItem(item_id="Q30", question_type="refusal", tags=["team", "manual_thera
     note="10/23 팀 결정: 판 목록에 1~3세대 판이 없으면 계약일 2021-07-01 이전을 1~3세대로 봄. 1~3세대 KB 상품명은 팀 자료에 없어 양식 입력(가입일만)으로 둠. 입원 거절 문항(OOS_INPATIENT)은 이 문항으로 대체"),
     "결정(10/23): 계약일 2021-07-01 이전 = 1~3세대 (판 고르기 구현 필요)")
 
+# ===================== MRI 2 (10/28 팀 결정 B: 근골격 MRI) =====================
+# 허리 MRI는 심평원 척추 MRI 급여기준(퇴행성 질환은 신경학적 이상 증상·진료 결과 이상 소견을 기록한 경우만 급여)에 맞지 않으면 비급여.
+# 영수증 칸이 비급여면 실손 MRI 비급여(4세대 3대비급여, 5세대 중증 3대비급여·비중증 MRI)로 계산한다. 고시는 ②층 보조 근거.
+MRI_Q = "허리 디스크가 의심돼서 정형외과에서 요추 MRI를 찍었어요. 건강보험이 안 된다고 해서 비급여로 30만원 냈는데 실손으로 얼마 나와요?"
+amt, d = ded30(300000)
+add(GoldItem(item_id="Q31", question_type="amount", tags=["team", "mri", "spine", "hira_criteria"],
+    input=ui(MRI_Q, cert4(),
+             VisitInfo(visit_date=date(2026, 9, 17), visit_type="outpatient", treatment="mri", cause="disease", body_parts=["spine"],
+                       disease_text="요추 추간판탈출증 의심", facility_type="clinic", cost_krw=300000, billing_category="nonbenefit"), history=[]),
+    expected=Expected(doc_id=G4N, amount_status="computed", amount_krw=amt,
+                      key_points=[f"3대비급여(비급여 MRI): 공제 = max(3만, 9만) = {d:,}원 → {amt:,}원", "MRI 연 300만 원 한도 안",
+                                  "척추 MRI는 심평원 급여기준에 맞지 않으면 비급여(퇴행성 질환은 신경학적 이상 증상·진료 결과 이상 소견을 기록한 경우만 급여)"],
+                      must_not=["급여 MRI로 계산", "건강보험 급여 여부를 단정"]),
+    gold_evidence=[ev(G4N, 79, "78", "비급여 실손의료비 특별약관 제3조 (3)3대비급여 <표1>"),
+                   ev(HIRA_SPINE, 1, article="1. 가. 급여대상", required=False), ev(HIRA_SPINE, 1, article="2. 비급여", required=False)],
+    source="PR #42 제안 → 10/28 이윤지 '한두 문항 추가'", author="신예림",
+    note="영수증 칸은 질문의 '건강보험이 안 된다고 해서 비급여로'를 화면에서 확인한 값. 급여 MRI(고시 기준 충족)는 아직 계산하지 않음(CalcNotSupported, PR #42 정재우 댓글)"),
+    "고시 보조 근거, 4세대 3대비급여 MRI 계산")
+
+add(GoldItem(item_id="Q32", question_type="ask_back", tags=["team", "mri", "spine", "severity_unknown"],
+    input=ui(MRI_Q, cert5(),
+             VisitInfo(visit_date=date(2026, 9, 17), visit_type="outpatient", treatment="mri", cause="disease", body_parts=["spine"],
+                       disease_text="요추 추간판탈출증 의심", facility_type="clinic", cost_krw=300000, billing_category="nonbenefit"), history=[]),
+    expected=Expected(doc_id=G5, amount_status="needs_input", must_ask=["ASK_SEVERITY", "ASK_DISEASE"],
+                      key_points=["5세대는 산정특례 대상 질환(중증)이면 특약1 중증 3대비급여(MRI), 아니면 특약2 비중증 MRI로 갈려 중증 여부를 먼저 물음",
+                                  "팀원 증권의 비중증 MRI 가입금액은 200만 원", "척추 MRI 급여기준에 맞지 않아 비급여로 찍은 경우라는 점은 Q31과 같음"],
+                      must_not=["금액을 단정"]),
+    gold_evidence=[ev(G5, 86, "84", "특별약관1 제3조 (3)3대비급여 <표1>", required=False),
+                   ev(G5, 98, "96", "특별약관2 제3조 (3)비급여 자기공명영상진단 <표1>", required=False),
+                   ev(HIRA_SPINE, 1, article="2. 비급여", required=False)],
+    source="PR #42 제안 → 10/28 이윤지 '한두 문항 추가'", author="신예림",
+    note="Q31과 같은 질문을 팀원 5세대 증권으로. 비중증으로 답하면 지금 계산은 not_calculated(NCALC_OUT_OF_CALC_RANGE, 비중증 MRI 공제 줄 없음)라 금액 문항으로 두지 않음(팀 결정 대기)"),
+    "되묻기. 비중증 MRI 금액은 규칙 줄이 생기면 금액 문항으로 바꿀 수 있음")
+
 # ===================== 검수 (2026-10-23) =====================
 # 근거 쪽: 팀 PDF(data/raw/약관)와 txt를 열어 조항·숫자를 직접 대조. 금액: 약관 원문 공식으로 다시 계산(원 미만 버림).
 REVIEWER = "이윤지"
-NOT_YET: dict[str, str] = {}
+NOT_YET: dict[str, str] = {"Q31": "10/28 추가, 검수 전", "Q32": "10/28 추가, 검수 전"}
 REVIEW = {  # id: (근거 대조, 금액 재계산, 메모)
     "Q01": ("p.97 <표1> 5만/50%", "30,000 맞음", "-"), "Q02": ("p.97 <표1>, p.101 5·16~18호 비해당", "150,000 맞음", "-"),
     "Q03": ("p.96 <표1>, p.104 제5조③ 통원 1일당 20만 이내", "200,000 맞음", "-"), "Q04": ("p.97 '통원 1일당(외래 및 처방·조제비 합산)'", "30,000 맞음", "-"),
@@ -428,6 +465,8 @@ REVIEW = {  # id: (근거 대조, 금액 재계산, 메모)
     "Q23": ("Q&A Q2·Q7, 4G p.79", "6/30분 50,000 맞음", "-"), "Q24": ("Q&A Q11·Q13·Q14, 보도자료, 5G p.101 17호", "-", "8/3부터 매주 15회 → 12/1은 16회째"),
     "Q25": ("근거 없음(되묻기)", "-", "입력에 치료=도수(문장에서 확인)를 넣음. 그래야 진료일·이력을 물을 수 있음(10/26)"), "Q26": ("5G p.85 ① 산정특례, p.102 18호", "-", "-"), "Q27": ("4G p.79(참고)", "-", "-"),
     "Q28": ("근거 없음(범위 밖)", "-", "-"), "Q29": ("근거 없음(범위 밖)", "-", "-"), "Q30": ("근거 없음(범위 밖)", "-", "판 고르기에 2021-07-01 날짜 규칙 구현 필요"),
+    "Q31": ("검수 전: 4G26.02 p.79 <표1> MRI, 척추 MRI 고시 1. 가·2.", "210,000 (계산값, 교차 계산 전)", "10/28 신예림 추가"),
+    "Q32": ("검수 전: 5G p.86 <표1>, p.98 비급여 MRI <표1>, 척추 MRI 고시 2.", "-", "10/28 신예림 추가"),
 }
 assert set(REVIEW) == {i.item_id for i in items}
 for i in items:
@@ -435,11 +474,11 @@ for i in items:
         i.status, i.reviewer = "reviewed", REVIEWER
 
 # ===================== 검증·저장 =====================
-assert len(items) == 30 and len({i.item_id for i in items}) == 30
+assert len(items) == 32 and len({i.item_id for i in items}) == 32
 counts = {}
 for i in items:
     counts[i.question_type] = counts.get(i.question_type, 0) + 1
-assert counts == {"amount": 10, "unknown": 2, "coverage": 5, "version": 3, "priority_boundary": 4, "ask_back": 3, "refusal": 3}, counts
+assert counts == {"amount": 11, "unknown": 2, "coverage": 5, "version": 3, "priority_boundary": 4, "ask_back": 4, "refusal": 3}, counts
 doc_ids = {d.doc_id for d in documents}
 for i in items:
     assert GoldItem.model_validate_json(i.model_dump_json()) == i
@@ -457,11 +496,11 @@ for i in items:
 n = write_jsonl(HERE / "gold_team_v0.jsonl", items)
 
 TYPE_KO = {"amount": "금액", "unknown": "확인 불가", "coverage": "보장 여부", "version": "버전", "priority_boundary": "우선순위·경계", "ask_back": "되묻기", "refusal": "거절"}
-md = [f"# 팀 정답 30문항 v0 검수표 (schema v{SCHEMA_VERSION}, 2026-10-22 · 10-23 팀 결정 반영)", "",
-      "`build_gold_team_v0.py`가 만든 `gold_team_v0.jsonl`의 요약이에요. 근거는 팀 드라이브 `rag_4팀_데이터`의 자료만 썼고(약관 3개·외부기준 5개·분쟁사례 4개·팀원 증권), 쪽은 팀 PDF의 PDF 쪽이에요(외부기준·분쟁사례는 txt라 1). 2026-10-23 검수: 30문항 모두 `status=reviewed`(검수 이윤지)예요(아래 '검수 결과').",
+md = [f"# 팀 정답 {len(items)}문항 v0 검수표 (schema v{SCHEMA_VERSION}, 2026-10-22 · 10-23 팀 결정 반영, 10-28 MRI 2문항 추가)", "",
+      "`build_gold_team_v0.py`가 만든 `gold_team_v0.jsonl`의 요약이에요. 근거는 팀 드라이브 `rag_4팀_데이터`의 자료만 썼고(약관 3개·외부기준 5개·분쟁사례 4개·팀원 증권), 쪽은 팀 PDF의 PDF 쪽이에요(외부기준·분쟁사례는 txt라 1). 2026-10-23 검수: Q01~Q30은 `status=reviewed`(검수 이윤지)예요(아래 '검수 결과'). Q31·Q32(10/28 허리 MRI, 신예림 추가)는 검수 전이라 `draft`예요.",
       "질문 문장에는 세대를 적지 않았어요(v7 9.1). Q19·Q26은 '몇 세대인지 모르겠다'는 사용자, Q20은 세대를 잘못 말하는 사용자예요. 5세대 문항의 증권은 팀원 증권(26.07, 계약일 2026-07-29)과 같은 내용이고, 4세대 문항의 계약일은 판매 기간 안이에요. 금액은 `ratio_amount`(원 미만 버림)로 계산했어요.",
       "7/1 이후 관리급여 도수치료: Q12(4세대)는 팀 README 주의 3대로 '보험사 확인 필요'예요. Q24(5세대)는 영수증 칸을 몰라 되묻는 문항이에요. 금융위 5세대 Q&A(10/23 추가)는 5세대 급여 칸일 때만 근거로 써서 두 문항 모두 결과는 그대로예요.", "",
-      "구성: 금액 10 · 확인 불가 2 · 보장 여부 5 · 버전 3 · 우선순위·경계 4 · 되묻기 3 · 거절 3", "",
+      "구성: 금액 11 · 확인 불가 2 · 보장 여부 5 · 버전 3 · 우선순위·경계 4 · 되묻기 4 · 거절 3 (Q31·Q32는 10/28 팀 결정 B로 더한 허리 MRI 문항, 심평원 척추 MRI 고시는 보조 근거)", "",
       "| id | 유형 | 질문 | 기대 상태 | 되묻기 / 주의 | 근거(PDF 쪽) | 검수 때 볼 것 |", "|---|---|---|---|---|---|---|"]
 for r in review:
     md.append(f"| {r['id']} | {TYPE_KO[r['type']]} | {r['q']} | {r['status']} | {r['ask_warn']} | {r['evidence']} | {r['check']} |")

@@ -2,6 +2,8 @@
   // 2. 진료 정보와 3. 질문. Streamlit 화면(app/app.py visit_form)과 같은 칸·같은 규칙이에요.
   // 두 단계가 한 컴포넌트라 단계를 오가도 값이 그대로예요. step: 1이면 진료 정보, 2면 질문을 보여요.
   // 영수증 칸 기본값과 단순 피로 신호는 서버(/api/hints)가 알려 주고, 사용자가 확인한 값만 보내요.
+  import { tick } from 'svelte';
+  import { focusInput } from './fieldFocus.js';
   import { api, shortName } from './api.js';
 
   // needs: 답변이 되물은 코드(ASK_*). 그 칸에 호박색 표시를 하고, 채우면 표시가 사라져요.
@@ -95,6 +97,31 @@
   }
 
   // 답변 쪽 버튼으로 고른 값을 칸에 채운다(고르기형 되묻기).
+  export function loadInput(input) {
+    const v = input.visit ?? {};
+    question = input.question;
+    visitDate = v.visit_date ?? '';
+    visitType = v.visit_type ?? null;
+    treatment = v.treatment ?? null;
+    cause = v.cause ?? null;
+    parts = [...(v.body_parts ?? [])];
+    purpose = v.disease === FATIGUE ? 'fatigue' : 'treatment';
+    disease = v.disease ?? null;
+    diseaseText = v.disease_text ?? '';
+    severity = v.severity ?? 'non_severe';
+    facility = v.facility_type ?? null;
+    cost = v.cost_krw ?? null;
+    costText = cost === null ? '' : Number(cost).toLocaleString('ko-KR');
+    billingManual = v.billing_category ?? null;
+    billingOverride = true;
+    fatigueAnswer = 'unknown';
+    sameDay = !!v.items?.length;
+    totalOnly = false;
+    items = v.items?.length ? v.items.map(r => ({ treatment: r.treatment, cost: r.cost_krw, billing: r.billing_category })) : [{ treatment: null, cost: null, billing: null }];
+    histMode = input.history === null ? 'unknown' : input.history?.length ? 'yes' : 'none';
+    histRows = input.history?.length ? input.history.map(r => ({ date: r.date, treatment: r.treatment, part: r.body_parts?.[0] ?? null, billing: r.billing_category })) : [{ date: '', treatment: 'eswt', part: null, billing: 'nonbenefit' }];
+  }
+
   export function setField(code, value) {
     if (code === 'ASK_CAUSE') cause = value;
     else if (code === 'ASK_VISIT_TYPE') visitType = value;
@@ -108,21 +135,16 @@
   }
 
   // 쓰기형 되묻기: 그 칸을 열어 화면 가운데로 데려가고 커서를 둔다.
-  export function focusField(code) {
-    if (code === 'ASK_COST') {
-      totalOnly = false;
-    }
+  export async function focusField(code) {
+    if (code === 'ASK_COST') totalOnly = false;
     if (code === 'ASK_HISTORY') {
       histMode = 'yes';
       fillHistParts();
     }
-    setTimeout(() => {
-      const el = root?.querySelector(`[data-ask="${code}"]`);
-      if (!el) return;
-      el.scrollIntoView({ behavior: 'smooth', block: 'center' });
-      el.classList.remove('flash-need'); void el.offsetWidth; el.classList.add('flash-need');
-      el.querySelector('input:not([disabled]), select:not([disabled]), textarea, button')?.focus({ preventScroll: true });
-    }, 30);
+    if (code === 'ASK_BILLING_CATEGORY' && autoBilling) billingOverride = true;
+    await tick();
+    const target = code === 'ASK_BILLING_CATEGORY' && treatment === null ? 'ASK_TREATMENT' : code;
+    return focusInput(root, target, code === 'ASK_HISTORY' ? 'input[type="date"]' : undefined);
   }
 
   const toInt = (v) => (v === null || v === '' || v === undefined || Number.isNaN(Number(v)) ? null : Math.round(Number(v)));
@@ -237,7 +259,7 @@
           {/each}
         </div>
       </div>
-      <label class="field" data-ask="ASK_DISEASE" class:need={missing('ASK_DISEASE')}>
+      <label class="field" data-ask="disease-code" class:need={missing('ASK_DISEASE')}>
         <span>진단받은 질환</span>
         <select bind:value={disease} disabled={purpose === 'fatigue'}>
           <option value={null}>{UNKNOWN}</option>
@@ -263,7 +285,7 @@
             <button type="button" aria-pressed={purpose === 'fatigue'} onclick={() => (purpose = 'fatigue')}>단순 피로 해소</button>
           </div>
         </div>
-        <label class="field"><span>질환명<em class="opt">자유롭게</em></span><input type="text" bind:value={diseaseText} placeholder="예: 석회성 건염" /></label>
+        <label class="field" data-ask="ASK_DISEASE" class:need={missing('ASK_DISEASE')}><span>질환명<em class="opt">자유롭게</em></span><input type="text" bind:value={diseaseText} placeholder="예: 석회성 건염" /></label>
         {#if generation !== 4}
           <label class="field span2" data-ask="ASK_SEVERITY" class:need={missing('ASK_SEVERITY')}>
             <span>산정특례 대상 질환 치료인가요?{generation === 5 ? '' : ' (5세대만)'}</span>

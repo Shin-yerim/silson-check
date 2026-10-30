@@ -1,5 +1,7 @@
 <script>
   // 1. 보험증권: 증권 PDF를 올리거나 상품명·가입일을 고른다. 증권 칸을 채우는 규칙은 서버(/api/certificate/form)가 정한다.
+  import { tick } from 'svelte';
+  import { focusInput } from './fieldFocus.js';
   import { api, won, shortName } from './api.js';
 
   // needs: 답변이 되물은 코드(ASK_*). 증권 쪽 칸(상품명·가입일·담보·가입금액)에 호박색 표시를 해요.
@@ -24,16 +26,23 @@
   const IN_MORE = ['ASK_CONTRACT_DATE', 'ASK_REJOIN_DATE', 'ASK_COVERAGES', 'ASK_SUM_INSURED'];
   const need = (code) => needs.includes(code);
 
-  // 쓰기형 되묻기: 접힌 '증권 내용 직접 수정'을 열고 그 칸으로 데려간다. 재가입일 칸은 따로 없어 가입일로 보내요.
-  export function focusField(code) {
-    const target = code === 'ASK_REJOIN_DATE' ? 'ASK_CONTRACT_DATE' : code === 'ASK_VERSION_LABEL' ? 'ASK_CERTIFICATE' : code;
+  export async function loadCertificate(certificate) {
+    readCert = certificate;
+    readNote = null;
+    productChoice = certificate?.product_name ?? '';
+    contractDate = certificate?.contract_date ?? '';
+    insurer = certificate?.insurer ?? 'KB손해보험';
+    covTouched = false;
+    info = await api.formCertificate({ read: certificate, product_name: productChoice || null, contract_date: contractDate || null, insurer });
+  }
+
+  // 쓰기형 되묻기: 접힌 '증권 내용 직접 수정'을 열고 해당 칸으로 이동해요.
+  export async function focusField(code) {
+    // No rejoin-date input exists: return to the certificate instead of changing contract date.
+    const target = code === 'ASK_REJOIN_DATE' || (readCert && ['ASK_COVERAGES', 'ASK_SUM_INSURED'].includes(code)) ? 'ASK_CERTIFICATE' : code;
     if (IN_MORE.includes(target)) moreOpen = true;
-    setTimeout(() => {
-      const el = root?.querySelector(`[data-ask="${target}"]`);
-      if (!el) return;
-      el.scrollIntoView({ behavior: 'smooth', block: 'center' });
-      el.querySelector('input:not([disabled]), select:not([disabled])')?.focus({ preventScroll: true });
-    }, 0);
+    await tick();
+    return focusInput(root, target === 'ASK_VERSION_LABEL' && readCert?.product_name ? 'ASK_CERTIFICATE' : target);
   }
 
   const productNames = $derived([...new Set(versions.map((v) => v.product_name))]);
@@ -168,7 +177,7 @@
     <dl class="kv"><dt>상품명 (증권에서 읽음)</dt><dd>{readCert.product_name}</dd></dl>
   {:else}
     <div class="or">또는 상품명 고르기</div>
-    <label class="field" class:need={need('ASK_VERSION_LABEL') || need('ASK_CERTIFICATE')}>
+    <label class="field" data-ask="ASK_VERSION_LABEL" class:need={need('ASK_VERSION_LABEL') || need('ASK_CERTIFICATE')}>
       <span>상품명<em class="req">필수</em></span>
       <select bind:value={productChoice} onchange={onProductChange} aria-describedby="product-hint">
         {#each productNames as name (name)}

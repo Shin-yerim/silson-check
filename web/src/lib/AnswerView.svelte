@@ -2,10 +2,12 @@
   // 결과 자리(시안 B-5): 결론(파란 카드) → 되묻기 → 근거와 주의할 점(3층). 계산 과정은 왼쪽 영수증(Receipt)이 맡아요.
   // 문구·근거 요약은 서버(app/core.py answer_view)가 정한 그대로 그린다. 금액을 화면에서 만들지 않아요.
   import { onMount, tick } from 'svelte';
+  import { fieldStep } from './fieldFocus.js';
   import { won, shortName } from './api.js';
   import { layerBlocks } from './layerLines.js';
 
-  // interactive: 직접 입력일 때만 true(예시 질문은 입력이 고정이라 버튼을 보이지 않아요).
+  // interactive: 직접 입력일 때만 결과에서 값을 골라 바로 재계산해요.
+  // 입력란 이동은 예시 질문에서도 허용해요. App이 예시 값을 입력 양식으로 옮겨요.
   // onpick(code, value): 고르기형 되묻기에 답함 → 화면이 칸을 채우고 다시 계산. ongoto(code): 쓰기형 → 그 칸으로 이동.
   // animate: 영수증이 옮겨 간 뒤 결론이 한 번 나타나요.
   let { answer, meta, interactive = false, animate = false, onpick = () => {}, ongoto = () => {} } = $props();
@@ -112,8 +114,10 @@
     <section class="asks" aria-labelledby="h-asks">
       <h2 id="h-asks">{ok ? '알려 주시면 더 정확해져요' : '이것만 알려 주세요'}</h2>
       {#each answer.asks as a (a.code)}
-        <div class="ask">
-          <p>{a.text}</p>
+        <div class="ask" data-ask-code={a.code}>
+          {#if fieldStep(a.code) !== null}
+            <button type="button" class="ask-question" onclick={() => ongoto(a.code)}>{a.text}</button>
+          {:else}<p>{a.text}</p>{/if}
           {#if a.code === 'ASK_IMPROVEMENT'}
             <div class="pills">
               <button type="button" class="pill" aria-pressed={improvement === 'yes'} onclick={() => (improvement = 'yes')}>예, 확인받았어요</button>
@@ -126,12 +130,14 @@
                 <button type="button" class="pill" onclick={() => onpick(a.code, value)}>{label}</button>
               {/each}
             </div>
-          {:else if interactive}
+          {/if}
+          {#if fieldStep(a.code) !== null}
             <button type="button" class="go" onclick={() => ongoto(a.code)}>입력하러 가기 <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg></button>
           {/if}
         </div>
       {/each}
       {#if interactive}<p class="r-foot">고르면 바로 다시 계산해요. 직접 적는 칸은 입력 화면에 '답변에 필요해요'로 표시했어요.</p>{/if}
+      {#if !interactive}<p class="r-foot">질문을 누르면 예시의 입력값을 가져와 직접 보완할 수 있어요.</p>{/if}
     </section>
   {:else if answer.ask_back_text}
     <p class="note">더 알려 주세요: {answer.ask_back_text}</p>
@@ -233,7 +239,9 @@
   .asks { background: var(--caution-soft); border-radius: var(--r-panel); padding: 22px 24px; display: grid; gap: 14px; }
   .asks h2 { font-size: 20px; font-weight: 800; letter-spacing: -0.03em; color: var(--caution-deep); }
   .ask { display: grid; gap: 10px; padding-top: 14px; border-top: 1px solid #f0d9b1; }
-  .ask > p { font-weight: 650; color: var(--ink); }
+  .ask-question { border: 0; padding: 4px 0; background: none; text-align: left; font: inherit; cursor: pointer; text-decoration: underline; text-underline-offset: 4px; text-decoration-color: var(--caution-deep); }
+  .ask-question:hover { color: var(--caution-deep); }
+  .ask > p, .ask-question { font-weight: 650; color: var(--ink); }
   .ask .pill { background: var(--surface); }
   .ask-result { font-size: 16px; }
   .go { justify-self: start; border: 0; background: var(--surface); border-radius: 999px; padding: 9px 16px; font-weight: 800; color: var(--caution-deep); cursor: pointer; display: inline-flex; gap: 6px; align-items: center; transition: transform 120ms; }

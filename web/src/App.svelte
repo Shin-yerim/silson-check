@@ -3,6 +3,7 @@
   // 왼쪽 세로 단계 | 가운데 지금 할 입력(한 번에 한 단계) | 오른쪽 진료비 영수증.
   // 계산하면 영수증이 가운데로 옮겨 가 계산 내역이 되고, 오른쪽 넓은 자리에 결론과 근거가 열려요.
   import { onMount, tick } from 'svelte';
+  import { fieldStep } from './lib/fieldFocus.js';
   import { api, won } from './lib/api.js';
   import CertificateForm from './lib/CertificateForm.svelte';
   import VisitForm from './lib/VisitForm.svelte';
@@ -28,6 +29,8 @@
   let certForm = $state(null);
   let answerView = $state(null);
   let draft = $state(null);
+  let sourceInput = $state(null);
+  let sourceForm = $state(null);
 
   let step = $state(0); // 0 보험증권 · 1 진료 정보 · 2 질문
   let view = $state('form'); // form | result
@@ -51,7 +54,6 @@
   const generation = $derived(version?.generation ?? null);
   // 답변이 되물은 코드. 직접 입력일 때 입력 칸에 표시를 해요.
   const needs = $derived(mode === 'direct' ? (answer?.asks ?? []).map((a) => a.code) : []);
-  const CERT_ASKS = ['ASK_CERTIFICATE', 'ASK_VERSION_LABEL', 'ASK_CONTRACT_DATE', 'ASK_REJOIN_DATE', 'ASK_COVERAGES', 'ASK_SUM_INSURED'];
   const pickedVersion = $derived(versions.find((v) => pick?.status === 'ok' && v.doc_id === pick.doc_id));
 
   // 영수증에 적을 값: 직접 입력은 지금 칸의 값, 예시 질문은 그 예시의 입력
@@ -200,10 +202,20 @@
 
   // 쓰기형 되묻기: 입력 화면으로 돌아가 그 칸으로 데려가기
   async function onGoto(code) {
-    const n = CERT_ASKS.includes(code) ? 0 : code === 'QUESTION' ? 2 : 1;
-    await backToForm(n);
-    await tick();
-    (n === 0 ? certForm : visitForm)?.focusField(code);
+    const n = fieldStep(code);
+    if (n === null) return;
+    if (mode === 'example') {
+      // Keep the full example record, including fields this form does not edit.
+      sourceInput = JSON.parse(JSON.stringify(example.input));
+      visitForm.loadInput(sourceInput);
+      await certForm.loadCertificate(sourceInput.certificate);
+      mode = 'direct';
+      await tick();
+      sourceForm = visitForm.build();
+    }
+    await setView('form', false);
+    await goStep(n, false);
+    await (n === 0 ? certForm : visitForm)?.focusField(code);
   }
 
   async function showResult(animate = true) {
@@ -232,11 +244,18 @@
         pii_masked: false,
         filled_from_text: v.filled,
       };
+      if (sourceInput && sourceForm) {
+        const changed = (before, after) => JSON.stringify(before) !== JSON.stringify(after);
+        input.visit = { ...sourceInput.visit, ...Object.fromEntries(Object.entries(v.visit).filter(([key, value]) => changed(sourceForm.visit[key], value))) };
+        input.history = changed(sourceForm.history, v.history) ? v.history : sourceInput.history;
+        input.filled_from_text = [...new Set([...(sourceInput.filled_from_text ?? []), ...v.filled])];
+      }
     }
     busy = true;
     live = '계산하고 있어요.';
     try {
-      answer = await api.answer(input, useLlm, mode === 'direct');
+      // Examples may retain items=null; there are no additional items to auto-fill.
+      answer = await api.answer(input, useLlm, mode === 'direct' && input.visit.items != null);
       live = answer.amount_krw != null ? `약관상 예상 보험금 ${won(answer.amount_krw)}` : answer.status_text;
     } catch (e) {
       serverError = e.message;
@@ -253,6 +272,8 @@
   }
 
   function switchMode(next) {
+    sourceInput = null;
+    sourceForm = null;
     mode = next;
     answer = null;
     answerError = '';

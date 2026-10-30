@@ -16,7 +16,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from schemas import CalcInput, GoldItem, HistoryItem, PolicyVersion, RuleRow, VisitItem, load_rule_table, read_jsonl  # noqa: E402
+from schemas import CalcInput, Chunk, GoldItem, HistoryItem, PolicyVersion, RuleRow, VisitItem, load_rule_table, read_jsonl  # noqa: E402
 from rules.calc import CalcNotSupported, RuleTableError, calculate  # noqa: E402
 
 GOLD = ROOT / "eval" / "gold" / "gold_team_v0.jsonl"
@@ -553,7 +553,7 @@ class RuleTableTest(unittest.TestCase):
         "annual_amount_krw": "krw", "annual_count": "count", "first_block_count": "count", "review_block_count": "count",
         "annual_visit_limit": "count", "part_annual_count": "count", "weekly_count": "count", "daily_count": "count",
         "excluded": "bool", "excluded_simple_fatigue": "bool", "requires_severe": "bool", "same_session_one_part": "bool", "copay_rate": "ratio",
-        "covered_as_benefit": "bool",
+        "covered_as_benefit": "bool", "benefit_criteria": "bool",
     }
 
     @classmethod
@@ -576,6 +576,76 @@ class RuleTableTest(unittest.TestCase):
         extra = RuleRow.model_validate({**fixed.model_dump(), "rule_id": "X_DED_FIXED", "value": 50000, "period": "policy_year"})
         with self.assertRaises(RuleTableError):
             calculate(calc_input_from_gold(self.gold["Q07"], self.generations), self.rules + [extra])
+
+
+class SpineMriCriteriaTest(unittest.TestCase):
+    """심평원 척추 MRI 급여기준 고시(HIRA_MRI_SPINE_2401)와 급여 MRI(10/28 팀 결정, PR #42 댓글 1·2번).
+    - 척추 MRI면 금액은 그대로 두고 ②층 주의 HIRA_SPINE_MRI_CRITERIA와 고시 근거만 붙인다. 고시는 척추만 다룬다.
+    - 영수증 급여 칸 MRI는 멈추지 않고 급여 통원(not_calculated)으로 돌려준다. 그래야 답변이 검색까지 가서 고시가 ②층에 붙는다.
+    4세대는 Q06, 5세대는 Q01(비중증 질병 비급여)의 치료만 MRI 30만 원으로 바꿔 본다."""
+
+    NOTICE = ("HIRA_MRI_SPINE_2401", 1)
+
+    @classmethod
+    def setUpClass(cls):
+        GoldItemsTest.setUpClass.__func__(cls)
+        mri = {"treatment": "mri", "cost_krw": 300000}
+        cls.gen4 = vary(calc_input_from_gold(cls.gold["Q06"], cls.generations), **mri).model_copy(update={"history": []})
+        cls.gen5 = vary(calc_input_from_gold(cls.gold["Q01"], cls.generations), **mri)
+
+    def evidence(self, r):
+        return {(e.doc_id, e.page_pdf) for e in r.evidence}
+
+    def test_spine_mri_gets_criteria_notice(self):
+        """금액 상태·금액·사유는 고시가 없을 때와 같고, 주의 코드와 고시 근거만 더해진다."""
+        cases = [  # (이름, 입력, 금액 상태, 금액, 사유)
+            ("4세대 비급여", vary(self.gen4, body_parts=["spine"]), "computed", 210000, None),  # 300,000 - max(30,000, 90,000)
+            ("5세대 비중증 비급여", vary(self.gen5, body_parts=["spine"]), "not_calculated", None, "NCALC_OUT_OF_CALC_RANGE"),
+            ("4세대 급여", vary(self.gen4, body_parts=["spine"], billing_category="benefit"),
+             "not_calculated", None, "NCALC_BENEFIT_OUTPATIENT"),
+        ]
+        for name, ci, status, amount, reason in cases:
+            with self.subTest(name):
+                r = calculate(ci, self.rules)
+                self.assertEqual((r.amount_status, r.amount_krw, r.reason), (status, amount, reason))
+                self.assertIn("HIRA_SPINE_MRI_CRITERIA", r.warnings)
+                self.assertIn(self.NOTICE, self.evidence(r))
+
+    def test_other_or_unknown_part_no_notice(self):
+        """무릎 MRI나 부위를 모르는 MRI에는 척추 고시를 근거로 붙이지 않고, 부위를 되묻지도 않는다."""
+        for parts in (["knee"], None):
+            with self.subTest(parts):
+                r = calculate(vary(self.gen4, body_parts=parts), self.rules)
+                self.assertEqual((r.amount_status, r.amount_krw), ("computed", 210000))
+                self.assertNotIn("HIRA_SPINE_MRI_CRITERIA", r.warnings)
+                self.assertNotIn(self.NOTICE, self.evidence(r))
+
+    def test_benefit_mri_is_benefit_outpatient(self):
+        """급여 칸 MRI는 부위와 상관없이 급여 통원이다. 5세대도 급여는 중증 여부와 상관없어 되묻지 않는다."""
+        cases = [
+            ("4세대", vary(self.gen4, billing_category="benefit")),
+            ("5세대 비중증", vary(self.gen5, billing_category="benefit")),
+            ("5세대 중증 모름", vary(self.gen5, billing_category="benefit", severity=None)),
+        ]
+        for name, ci in cases:
+            with self.subTest(name):
+                r = calculate(ci, self.rules)
+                self.assertEqual((r.amount_status, r.reason), ("not_calculated", "NCALC_BENEFIT_OUTPATIENT"))
+
+    def test_criteria_row_without_warning_code_is_error(self):
+        """급여기준 줄의 근거 문서에 주의 코드가 정해지지 않았으면 조용히 넘어가지 않고 규칙표 오류로 멈춘다."""
+        row = next(r for r in self.rules if r.param == "benefit_criteria")
+        other = RuleRow.model_validate({**row.model_dump(), "rule_id": "X_CRITERIA",
+                                        "evidence": {**row.evidence.model_dump(), "doc_id": "FSS_ESWT_2607"}})
+        with self.assertRaises(RuleTableError):
+            calculate(vary(self.gen4, body_parts=["spine"]), self.rules + [other])
+
+    def test_notice_quote_is_in_chunk(self):
+        """규칙표 줄의 인용문이 그 조항 조각에 글자 그대로 있다(옮겨 적은 txt를 PDF와 대조한 것은 PR #42)."""
+        row = next(r for r in self.rules if r.param == "benefit_criteria")
+        chunk = next(c for c in read_jsonl(ROOT / "data" / "processed" / "chunks.jsonl", Chunk)
+                     if c.doc_id == row.evidence.doc_id and c.article == row.evidence.article)
+        self.assertIn(row.evidence.quote, chunk.text)
 
 
 if __name__ == "__main__":

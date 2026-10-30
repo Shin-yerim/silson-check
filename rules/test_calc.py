@@ -337,6 +337,24 @@ class LimitAndEvidenceTest(unittest.TestCase):
         self.assertIn(("KB_4G_2401", 79), [(e.doc_id, e.page_pdf) for e in r.evidence])
         self.assertNotIn("KB_4G_2602", [e.doc_id for e in r.evidence])
 
+    def test_ask_back_keeps_coverage_terms_as_evidence(self):
+        """금액을 못 내고 되묻더라도 담보를 정했으면 그 담보의 약관 쪽을 근거로 돌려준다(금액은 그대로 없음).
+        Q16 무릎 비급여 주사는 진료비가 없어 ASK_COST지만, 4세대 3대비급여 주사료 줄(p.79 공제·연 250만·50회)은 정해져 있다.
+        10/29 최종 실행에서 계산 근거가 0개라 검색 순위만으로 근거를 골랐고, p.79가 p.84 아래 2위였다."""
+        r = calculate(calc_input_from_gold(self.gold["Q16"], self.generations), self.rules)
+        self.assertEqual((r.amount_status, r.amount_krw), ("needs_input", None))
+        self.assertIn(("KB_4G_2602", 79), [(e.doc_id, e.page_pdf) for e in r.evidence])
+        self.assertIn("G4_3NB_INJ_ANNUAL_AMOUNT", r.rule_ids)
+        self.assertNotIn("G4_3NB_EXCL_FATIGUE", r.rule_ids)  # 면책 줄은 면책 판정 때만 근거
+
+    def test_ask_back_with_standards_adds_policy_terms(self):
+        """Q11 체외충격파 두 부위(ASK_COST): 금감원 기준만 근거였는데 약관 3대비급여 쪽도 함께."""
+        r = calculate(calc_input_from_gold(self.gold["Q11"], self.generations), self.rules)
+        pages = [(e.doc_id, e.page_pdf) for e in r.evidence]
+        self.assertEqual(r.amount_status, "needs_input")
+        self.assertIn(("KB_4G_2602", 79), pages)
+        self.assertIn("FSS_ESWT_2607", [d for d, _ in pages])
+
 
 class NotSupportedGuardTest(unittest.TestCase):
     """아직 만들지 않은 범위는 금액을 내지 않고 CalcNotSupported로 멈춘다(리뷰 결정 3·15·17)."""

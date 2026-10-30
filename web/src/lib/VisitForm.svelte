@@ -21,7 +21,6 @@
   let diseaseText = $state('');
   let severity = $state('non_severe');
   let facility = $state(null);
-  let costKnown = $state(true);
   let cost = $state(null);
   let billingManual = $state(null);
   let billingOverride = $state(false);
@@ -30,7 +29,7 @@
   let totalOnly = $state(false);
   let items = $state([{ treatment: null, cost: null, billing: null }]);
   let histMode = $state('none');
-  let histRows = $state([{ date: '', treatment: 'eswt', billing: 'nonbenefit' }]);
+  let histRows = $state([{ date: '', treatment: 'eswt', part: null, billing: 'nonbenefit' }]);
   let hint = $state(null);
   let root = $state(null);
 
@@ -50,6 +49,12 @@
     return () => clearTimeout(timer);
   });
 
+  // 이전 치료 '있음'을 고르면 비어 있는 치료 부위 칸에 이번 진료 부위를 기본값으로 채워요(보이는 값이라 바꿀 수 있어요).
+  // 금감원 체외충격파 기준은 부위별로 세서, 이전 치료에 부위가 없으면 그 부위 횟수를 셀 수 없어요.
+  function fillHistParts() {
+    histRows = histRows.map((r) => (r.part ? r : { ...r, part: parts[0] ?? null }));
+  }
+
   function togglePart(code) {
     parts = parts.includes(code) ? parts.filter((p) => p !== code) : [...parts, code];
   }
@@ -65,7 +70,7 @@
       case 'ASK_BODY_PART': return parts.length === 0;
       case 'ASK_DISEASE': return !disease && !diseaseText.trim();
       case 'ASK_FACILITY_TYPE': return !facility;
-      case 'ASK_COST': return !costKnown || totalOnly || !(Number(cost) > 0);
+      case 'ASK_COST': return totalOnly || !(Number(cost) > 0);
       case 'ASK_BILLING_CATEGORY': return !billing;
       case 'ASK_HISTORY': return histMode !== 'yes' || !histRows.some((r) => r.date);
       default: return true; // 중증 여부처럼 기본값이 있는 칸은 확인할 때까지 표시
@@ -88,10 +93,12 @@
   // 쓰기형 되묻기: 그 칸을 열어 화면 가운데로 데려가고 커서를 둔다.
   export function focusField(code) {
     if (code === 'ASK_COST') {
-      costKnown = true;
       totalOnly = false;
     }
-    if (code === 'ASK_HISTORY') histMode = 'yes';
+    if (code === 'ASK_HISTORY') {
+      histMode = 'yes';
+      fillHistParts();
+    }
     setTimeout(() => {
       const el = root?.querySelector(`[data-ask="${code}"]`);
       if (!el) return;
@@ -133,7 +140,7 @@
       disease_text: diseaseText.trim() || null,
       severity: generation === 4 ? null : severity,
       facility_type: facility,
-      cost_krw: costKnown && !totalOnly && toInt(cost) > 0 ? toInt(cost) : null,
+      cost_krw: !totalOnly && toInt(cost) > 0 ? toInt(cost) : null, // 비우면 모름(진료비 되묻기)
       billing_category: billing,
       items: extra,
     };
@@ -142,7 +149,7 @@
         ? []
         : histMode === 'unknown'
           ? null
-          : histRows.filter((r) => r.date && r.treatment).map((r) => ({ date: r.date, treatment: r.treatment, billing_category: r.billing || null }));
+          : histRows.filter((r) => r.date && r.treatment).map((r) => ({ date: r.date, treatment: r.treatment, body_parts: r.part ? [r.part] : null, billing_category: r.billing || null }));
     return { question: question.trim(), visit, history, filled };
   }
 </script>
@@ -222,10 +229,9 @@
   </fieldset>
 
   <div class="cost">
-    <label class="check"><input type="checkbox" bind:checked={costKnown} /> 진료비를 알아요</label>
     <label class="field" data-ask="ASK_COST" class:need={missing('ASK_COST')}>
-      <span>본인이 낸 진료비(원) · 같은 날 다른 치료도 받았으면 이 치료 금액만</span>
-      <input type="number" min="0" step="1000" bind:value={cost} disabled={!costKnown || totalOnly} />
+      <span>진료비(원)</span>
+      <input type="number" min="0" step="1000" bind:value={cost} disabled={totalOnly} placeholder="병원에서 안내받은 예상 금액도 괜찮아요" />
     </label>
   </div>
 
@@ -308,11 +314,11 @@
     <div class="radios inline">
       <label class="check"><input type="radio" bind:group={histMode} value="none" /> 없음</label>
       <label class="check"><input type="radio" bind:group={histMode} value="unknown" /> 모름</label>
-      <label class="check"><input type="radio" bind:group={histMode} value="yes" /> 있음</label>
+      <label class="check"><input type="radio" bind:group={histMode} value="yes" onchange={fillHistParts} /> 있음</label>
     </div>
     {#if histMode === 'yes'}
       <table class="rows">
-        <thead><tr><th>날짜</th><th>치료</th><th>영수증 칸</th><th></th></tr></thead>
+        <thead><tr><th>날짜</th><th>치료</th><th>치료 부위</th><th>영수증 칸</th><th></th></tr></thead>
         <tbody>
           {#each histRows as row, i (i)}
             <tr>
@@ -320,6 +326,12 @@
               <td>
                 <select bind:value={row.treatment} aria-label="치료">
                   {#each Object.entries(meta.treatment) as [k, v] (k)}<option value={k}>{shortName(v)}</option>{/each}
+                </select>
+              </td>
+              <td>
+                <select bind:value={row.part} aria-label="치료 부위">
+                  <option value={null}>모름</option>
+                  {#each Object.entries(meta.body_part) as [k, v] (k)}<option value={k}>{shortName(v)}</option>{/each}
                 </select>
               </td>
               <td>
@@ -334,7 +346,7 @@
           {/each}
         </tbody>
       </table>
-      <button type="button" class="secondary small" onclick={() => (histRows = [...histRows, { date: '', treatment: treatment ?? 'eswt', billing: 'nonbenefit' }])}>이전 치료 더하기</button>
+      <button type="button" class="secondary small" onclick={() => (histRows = [...histRows, { date: '', treatment: treatment ?? 'eswt', part: parts[0] ?? null, billing: 'nonbenefit' }])}>이전 치료 더하기</button>
     {/if}
   </div>
 </div>

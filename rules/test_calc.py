@@ -183,12 +183,80 @@ class OutOfCalcRangeTest(unittest.TestCase):
     def setUpClass(cls):
         GoldItemsTest.setUpClass.__func__(cls)
 
-    def test_gen5_nonsevere_mri_has_no_rows(self):
-        """5세대 비중증 MRI는 특약2가 아닌 별도 담보(nonsevere_mri, p.96 '비급여 자기공명영상진단은 제외')이고 규칙 줄이 없다."""
+    def test_coverage_without_deductible_rows(self):
+        """공제 줄을 뺀 규칙표로 5세대 비중증 MRI(nonsevere_mri)를 계산하면 금액 없이 not_calculated."""
         base = calc_input_from_gold(self.gold["Q01"], self.generations)  # 5세대 비중증 질병 비급여 8만 원
         ci = base.model_copy(update={"visit": base.visit.model_copy(update={"treatment": "mri"})})
-        r = calculate(ci, self.rules)
+        rules = [r for r in self.rules if not (r.coverage == "nonsevere_mri" and r.param.startswith("deductible"))]
+        r = calculate(ci, rules)
         self.assertEqual((r.amount_status, r.reason, r.coverage), ("not_calculated", "NCALC_OUT_OF_CALC_RANGE", "nonsevere_mri"))
+
+
+class Gen5NonsevereMriTest(unittest.TestCase):
+    """5세대 비중증 MRI(특약2 제3조 (3) 비급여 자기공명영상진단, 담보 nonsevere_mri).
+    <표1>(p.98): 공제 '1회당 5만원과 보장대상의료비의 50% 중 큰 금액', 보장한도 연 200만 원.
+    p.99 ③: 2개 이상 부위·같은 부위 2회 이상이면 진단행위마다 공제·한도. p.104 제5조 ③: 통원 1일당 한도 대신 위 보장한도.
+    5세대 비중증 질병 비급여 Q01(증권에 nonsevere_mri 연 200만 원, 이전 치료 없음)의 치료만 MRI로 바꿔 본다."""
+
+    @classmethod
+    def setUpClass(cls):
+        GoldItemsTest.setUpClass.__func__(cls)
+        cls.base = vary(calc_input_from_gold(cls.gold["Q01"], cls.generations), treatment="mri")
+
+    def amount(self, ci):
+        r = calculate(ci, self.rules)
+        return r.amount_status, r.amount_krw
+
+    def test_deductible_is_larger_of_50000_and_half(self):
+        self.assertEqual(self.amount(vary(self.base, cost_krw=300000)), ("computed", 150000))  # 300,000 - max(50,000, 150,000)
+        self.assertEqual(self.amount(vary(self.base, cost_krw=80000)), ("computed", 30000))  # 80,000 - max(50,000, 40,000)
+        r = calculate(vary(self.base, cost_krw=300000), self.rules)
+        self.assertEqual((r.coverage, r.deductible_krw), ("nonsevere_mri", 150000))
+        self.assertIn(("KB_5G_2607", 98), [(e.doc_id, e.page_pdf) for e in r.evidence])
+
+    def test_no_per_day_cap(self):
+        """일반 비중증 비급여의 통원 1일당 20만 원 한도는 MRI에 걸리지 않는다: 1,000,000 - max(50,000, 500,000) = 500,000."""
+        r = calculate(vary(self.base, cost_krw=1_000_000), self.rules)
+        self.assertEqual((r.amount_status, r.amount_krw), ("computed", 500000))
+        self.assertNotIn("POLICY_VISIT_CAP", r.warnings)
+
+    def test_annual_amount_200man(self):
+        """연 200만 원: 같은 보험연도에 MRI로 180만 원을 받았으면 남은 20만 원까지."""
+        hist = [HistoryItem(date=date(2026, 8, 20), treatment="mri", billing_category="nonbenefit", paid_krw=1_800_000)]
+        ci = vary(self.base, cost_krw=1_000_000).model_copy(update={"history": hist})
+        r = calculate(ci, self.rules)
+        self.assertEqual((r.amount_status, r.amount_krw), ("computed", 200000))
+        self.assertIn("POLICY_ANNUAL_AMOUNT", r.warnings)
+        full = [h.model_copy(update={"paid_krw": 2_000_000}) for h in hist]
+        r = calculate(ci.model_copy(update={"history": full}), self.rules)
+        self.assertEqual((r.amount_status, r.reason), ("not_covered", "NC_ANNUAL_LIMIT_REACHED"))
+
+    def test_history_unknown_asks(self):
+        """이력을 모르면 연간 금액 한도가 결과를 바꿀 수 있어 되묻는다(3대비급여와 같은 규칙, CONTRACT 4.8 '이력을 아예 모르면')."""
+        r = calculate(vary(self.base, cost_krw=300000).model_copy(update={"history": None}), self.rules)
+        self.assertEqual(r.amount_status, "needs_input")
+        self.assertIn("ASK_HISTORY", r.ask_back)
+
+    def test_two_parts_same_day_each_deducted(self):
+        """같은 날 2개 부위: 진단행위마다 공제. (300,000 - 150,000) + (300,000 - 150,000) = 300,000."""
+        second = VisitItem(treatment="mri", body_parts=["knee"], cost_krw=300000, billing_category="nonbenefit")
+        ci = vary(self.base, cost_krw=300000, body_parts=["spine"], items=[second])
+        r = calculate(ci, self.rules)
+        self.assertEqual((r.amount_status, r.amount_krw, r.deductible_krw), ("computed", 300000, 300000))
+
+    def test_coverage_check(self):
+        """증권 담보를 모르면 되묻고, 담보 목록에 비중증 MRI가 없으면 보상 안 됨."""
+        r = calculate(vary(self.base, cost_krw=300000).model_copy(update={"coverages": None}), self.rules)
+        self.assertEqual(r.amount_status, "needs_input")
+        self.assertIn("ASK_COVERAGES", r.ask_back)
+        without = [c for c in self.base.coverages if c.code != "nonsevere_mri"]
+        r = calculate(vary(self.base, cost_krw=300000).model_copy(update={"coverages": without}), self.rules)
+        self.assertEqual((r.amount_status, r.reason), ("not_covered", "NC_NO_COVERAGE"))
+
+    def test_severe_mri_unchanged(self):
+        """중증 MRI는 특약1 3대비급여(3만 원·30%): 300,000 - max(30,000, 90,000) = 210,000."""
+        r = calculate(vary(self.base, cost_krw=300000, severity="severe"), self.rules)
+        self.assertEqual((r.amount_status, r.amount_krw, r.coverage), ("computed", 210000, "severe_three_nonbenefit"))
 
 
 class Gen5NonsevereExclusionTest(unittest.TestCase):
@@ -640,7 +708,7 @@ class SpineMriCriteriaTest(unittest.TestCase):
         """금액 상태·금액·사유는 고시가 없을 때와 같고, 주의 코드와 고시 근거만 더해진다."""
         cases = [  # (이름, 입력, 금액 상태, 금액, 사유)
             ("4세대 비급여", vary(self.gen4, body_parts=["spine"]), "computed", 210000, None),  # 300,000 - max(30,000, 90,000)
-            ("5세대 비중증 비급여", vary(self.gen5, body_parts=["spine"]), "not_calculated", None, "NCALC_OUT_OF_CALC_RANGE"),
+            ("5세대 비중증 비급여", vary(self.gen5, body_parts=["spine"]), "computed", 150000, None),  # 300,000 - max(50,000, 150,000)
             ("4세대 급여", vary(self.gen4, body_parts=["spine"], billing_category="benefit"),
              "not_calculated", None, "NCALC_BENEFIT_OUTPATIENT"),
         ]

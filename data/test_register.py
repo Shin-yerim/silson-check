@@ -127,6 +127,18 @@ class ReRegisterTest(unittest.TestCase):
             register_policy({"source": "upload"}, self.paths)
         self.assertIn("저장 위치(file)", str(e.exception))
 
+    def test_sale_to_checked(self):
+        # 판매 끝 날짜가 비면 등록은 하되 알리고(판 이름으로만 고름), 시작보다 빠르면 등록하지 않는다(CONTRACT 4.1)
+        reg = plan(PDF, {"sale_from": "2026-02-01"}, self.paths, layout=self.layout, replace=True)
+        self.assertEqual(reg.problems, [])
+        self.assertTrue(any("판매 끝 날짜(sale_to)를 못 읽었어요" in w for w in reg.warnings))
+        self.assertIn("판매 끝 날짜(sale_to)를 못 읽었어요", reg.version.note)
+        self.assertIsNone(reg.version.sale_to)
+        reg = plan(PDF, {"sale_from": "2026-04-30", "sale_to": "2026-02-01"}, self.paths, layout=self.layout, replace=True)
+        self.assertTrue(any("시작 날짜 2026-04-30보다 빨라요" in p for p in reg.problems))
+        reg = plan(PDF, self.meta, self.paths, layout=self.layout, replace=True)
+        self.assertEqual(reg.warnings, [])
+
 
 class UploadTest(unittest.TestCase):
     """사용자가 아무 이름으로 올린 PDF도 규칙 이름으로 data/raw/약관/에 복사해 등록한다."""

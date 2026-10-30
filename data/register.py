@@ -82,6 +82,7 @@ class Registration:
     chunks: list[Chunk] = field(default_factory=list)
     csv_rows: list[list[str]] = field(default_factory=list)
     problems: list[str] = field(default_factory=list)
+    warnings: list[str] = field(default_factory=list)  # 등록은 하지만 알려야 할 것(예: 판매 끝 날짜 없음)
     written: bool = False
 
 
@@ -174,6 +175,11 @@ def plan(pdf: Path, meta: dict | None = None, paths: Paths = Paths(), layout: Po
     for k, got in (("product_code", lay.product_code), ("version_label", lay.version_label), ("product_name", lay.product_name)):
         if k in meta and str(meta[k]) != got:
             reg.problems.append(f"가져온 약관 정보의 {k}={meta[k]!r}가 표지의 {got!r}와 달라요")
+    # 판매 기간(CONTRACT 4.1): 끝 날짜가 비면 판매 기간으로 고르지 않고 판 이름으로만 골라요(data/versions.py).
+    if meta.get("sale_from") and meta.get("sale_to") and str(meta["sale_to"]) < str(meta["sale_from"]):
+        reg.problems.append(f"판매 끝 날짜 {meta['sale_to']}가 시작 날짜 {meta['sale_from']}보다 빨라요")
+    elif not meta.get("sale_to"):
+        reg.warnings.append("판매 끝 날짜(sale_to)를 못 읽었어요. 이 판은 판 이름으로만 고르고, 계약일만 있는 증권은 되물어요")
 
     reg.target_pdf = paths.policy_dir / target_name(pdf, lay)
     if reg.target_pdf.exists() and not _same_file(pdf, reg.target_pdf):
@@ -219,7 +225,7 @@ def plan(pdf: Path, meta: dict | None = None, paths: Paths = Paths(), layout: Po
             product_code=lay.product_code, sale_from=meta.get("sale_from"), sale_to=meta.get("sale_to"), supported=True,
             search_pages=[{"start": s, "end": e} for s, e in merged], coverages_offered=base["coverages_offered"],
             note=f"{today} 자동 등록{origin}. 금액은 규칙표 자동 확인을 통과한 줄이 들어온 뒤에만 계산"
-                 f"(담보 목록은 {base['doc_id']} 값)")
+                 f"(담보 목록은 {base['doc_id']} 값)" + "".join(f". {w}" for w in reg.warnings))
     except ValueError as e:
         reg.problems.append(f"기록 모양이 약속과 달라요: {e}")
         return reg
@@ -305,6 +311,8 @@ def main(argv: list[str]) -> int:
     if reg.version:
         print(f"  조각 {len(reg.chunks)}개 (표 {sum(c.chunk_type == 'table' for c in reg.chunks)}개) · supported=true"
               f" · 담보 {len(reg.version.coverages_offered)}개 · 판매 {reg.version.sale_from}~{reg.version.sale_to}")
+    for w in reg.warnings:
+        print("  알림:", w)
     for p in reg.problems:
         print("  문제:", p)
     if reg.problems:

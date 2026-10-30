@@ -44,7 +44,7 @@ class ServiceTest(unittest.TestCase):
         vs = service.versions()
         self.assertEqual({v["doc_id"] for v in vs} >= {"KB_4G_2401", "KB_4G_2602", "KB_5G_2607"}, True)
         self.assertIn("manual_therapy", service.meta()["treatment"])
-        self.assertEqual(len(service.examples()), 30)
+        self.assertEqual(len(service.examples()), len(GOLD))  # 정답 문항 수(10/28 MRI 2문항 추가로 32)
 
     def test_version_for(self):
         ok = service.version_for(cert("KB손보 실손의료비보장보험(무배당)(26.02)"))
@@ -184,7 +184,7 @@ class RoutesTest(unittest.TestCase):
 
     def test_get_routes(self):
         self.assertTrue(self.c.get("/api/health").json()["ok"])
-        self.assertEqual(len(self.c.get("/api/examples").json()), 30)
+        self.assertEqual(len(self.c.get("/api/examples").json()), len(GOLD))
         self.assertTrue(self.c.get("/api/versions").json())
 
     def test_answer_route(self):

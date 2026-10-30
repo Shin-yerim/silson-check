@@ -47,7 +47,7 @@
   }
 </script>
 
-<div class="agent note warn">
+<div class="agent">
   <p><strong>{label}판 약관은 아직 실손Check에 없어요.</strong> KB손해보험 상품공시실에서 약관을 가져와 등록할 수 있어요.</p>
   <p class="hint">공개 공시 페이지만 써요(상품 검색·상세·약관 PDF 3번 요청). 증권 내용은 보내지 않고 상품명의 판 표시만 써요. 약관을 읽고 규칙을 확인하는 데 1~2분 걸릴 수 있어요.</p>
 
@@ -60,7 +60,7 @@
   {/if}
 
   <div class="actions">
-    <button type="button" class="primary" onclick={() => start(false)} disabled={running}>
+    <button type="button" class="secondary strong" onclick={() => start(false)} disabled={running}>
       {running ? '가져오는 중…' : `${label}판 약관 가져오기`}
     </button>
   </div>
@@ -76,14 +76,15 @@
 </div>
 
 <style>
-  .agent { display: grid; gap: 10px; }
+  .agent { display: grid; gap: 10px; background: var(--raised); border: 1px solid var(--border); border-radius: var(--radius-card); padding: 16px; font-size: 14px; }
+  .strong { border-color: var(--ink); }
   .steps { margin: 0; padding-left: 20px; display: grid; gap: 2px; font-size: 14px; }
-  .steps li.wait { color: var(--ink-soft); }
+  .steps li.wait { color: var(--muted); }
   .steps li.now { font-weight: 600; }
-  .steps li.now::after { content: ' · 진행 중'; color: var(--caution); font-weight: 500; }
-  .steps li.done::after { content: ' · 끝'; color: var(--policy); }
+  .steps li.now::after { content: ' · 진행 중'; color: var(--ink); font-weight: 500; }
+  .steps li.done::after { content: ' · 끝'; color: var(--muted); }
   .actions { display: flex; gap: 8px; flex-wrap: wrap; }
   .fallback { font-size: 14px; }
   .fallback[open] { display: grid; gap: 8px; }
-  .fallback summary { color: var(--ink-soft); }
+  .fallback summary { color: var(--muted); }
 </style>

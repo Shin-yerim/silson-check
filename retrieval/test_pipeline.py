@@ -309,8 +309,8 @@ class PipelineTest(unittest.TestCase):
                 outcome["same_as_calc"] += 1
             if (a.shown_status, a.shown_amount_krw) == (g.expected.amount_status, g.expected.amount_krw):
                 outcome["match_gold"] += 1
-        print(f"\n[정답 30문항] {outcome}")
-        self.assertEqual(sum(v for k, v in outcome.items() if k != "match_gold"), 30)
+        print(f"\n[정답 {len(self.gold)}문항] {outcome}")
+        self.assertEqual(sum(v for k, v in outcome.items() if k != "match_gold"), len(self.gold))
 
     # ---- 그 밖의 입구 ----
     def test_unsupported_calc_mode_and_baseline_route(self):

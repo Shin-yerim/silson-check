@@ -38,6 +38,15 @@
   let hint = $state(null);
   let root = $state(null);
 
+  // 사용자가 손댄 값이 있는지: 처음(또는 예시를 불러온 뒤) 모습과 비교해요. 예시로 덮어쓰기 전에 확인을 받으려고 써요.
+  const snap = () =>
+    JSON.stringify([question, visitDate, visitType, treatment, cause, parts, purpose, disease, diseaseText, severity, facility, cost,
+      billingManual, fatigueAnswer, sameDay, totalOnly, items, histMode, histRows]);
+  let baseline = snap();
+  export function isDirty() {
+    return snap() !== baseline;
+  }
+
   $effect(() => {
     draft = { visitDate, treatment, parts: [...parts], cost: !totalOnly && Number(cost) > 0 ? Number(cost) : null, question };
   });
@@ -96,7 +105,7 @@
     }
   }
 
-  // 답변 쪽 버튼으로 고른 값을 칸에 채운다(고르기형 되묻기).
+  // 예시 질문의 입력을 칸에 옮긴다. 옮긴 값은 사용자가 적은 값이 아니라서 기준 모습도 함께 바꿔요.
   export function loadInput(input) {
     const v = input.visit ?? {};
     question = input.question;
@@ -120,18 +129,35 @@
     items = v.items?.length ? v.items.map(r => ({ treatment: r.treatment, cost: r.cost_krw, billing: r.billing_category })) : [{ treatment: null, cost: null, billing: null }];
     histMode = input.history === null ? 'unknown' : input.history?.length ? 'yes' : 'none';
     histRows = input.history?.length ? input.history.map(r => ({ date: r.date, treatment: r.treatment, part: r.body_parts?.[0] ?? null, billing: r.billing_category })) : [{ date: '', treatment: 'eswt', part: null, billing: 'nonbenefit' }];
+    baseline = snap();
   }
 
-  export function setField(code, value) {
-    if (code === 'ASK_CAUSE') cause = value;
-    else if (code === 'ASK_VISIT_TYPE') visitType = value;
-    else if (code === 'ASK_TREATMENT') treatment = value;
-    else if (code === 'ASK_SEVERITY') severity = value;
-    else if (code === 'ASK_FACILITY_TYPE') facility = value;
-    else if (code === 'ASK_BILLING_CATEGORY') {
-      billingOverride = Boolean(autoBilling);
-      billingManual = value;
+  // 결과 카드에서 적은 값(visit 칸 이름 → 값, askPatch.js buildPatch)을 칸에 채운다. 입력 단계로 돌아와도 같은 값이 보여요.
+  export function applyPatch(patch) {
+    if ('visit_type' in patch) visitType = patch.visit_type;
+    if ('cause' in patch) cause = patch.cause;
+    if ('severity' in patch) severity = patch.severity;
+    if ('facility_type' in patch) facility = patch.facility_type;
+    if ('treatment' in patch) {
+      treatment = patch.treatment;
+      billingOverride = false;
     }
+    if ('billing_category' in patch) {
+      billingOverride = Boolean(autoBilling); // 치료로 정해지는 칸이 있어도 사용자가 고른 값을 써요
+      billingManual = patch.billing_category;
+    }
+    if ('visit_date' in patch) visitDate = patch.visit_date;
+    if ('cost_krw' in patch) {
+      cost = patch.cost_krw;
+      costText = Number(cost).toLocaleString('ko-KR');
+      totalOnly = false;
+    }
+    if ('body_parts' in patch) parts = [...patch.body_parts];
+    if ('disease' in patch) {
+      disease = patch.disease;
+      purpose = 'treatment';
+    }
+    if ('disease_text' in patch) diseaseText = patch.disease_text;
   }
 
   // 쓰기형 되묻기: 그 칸을 열어 화면 가운데로 데려가고 커서를 둔다.

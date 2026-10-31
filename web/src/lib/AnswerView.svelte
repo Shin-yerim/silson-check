@@ -2,15 +2,18 @@
   // 결과 자리(시안 B-5): 결론(파란 카드) → 되묻기 → 근거와 주의할 점(3층). 계산 과정은 왼쪽 영수증(Receipt)이 맡아요.
   // 문구·근거 요약은 서버(app/core.py answer_view)가 정한 그대로 그린다. 금액을 화면에서 만들지 않아요.
   import { onMount, tick } from 'svelte';
-  import { fieldStep } from './fieldFocus.js';
-  import { won, shortName } from './api.js';
+  import { won } from './api.js';
   import { layerBlocks } from './layerLines.js';
+  import AskCards from './AskCards.svelte';
 
-  // interactive: 직접 입력일 때만 결과에서 값을 골라 바로 재계산해요.
-  // 입력란 이동은 예시 질문에서도 허용해요. App이 예시 값을 입력 양식으로 옮겨요.
-  // onpick(code, value): 고르기형 되묻기에 답함 → 화면이 칸을 채우고 다시 계산. ongoto(code): 쓰기형 → 그 칸으로 이동.
+  // 되묻기는 AskCards가 맡아요. current: 이번 답변을 만든 visit. askValues: 카드에 적은 값(화면이 들고 있어요).
+  // busy·recalcError: 결과 자리에서 다시 계산 중·실패. source: 예시 질문 입력으로 계산했으면 그 안내.
+  // onrecalc(patch): 카드 값으로 다시 계산. ongoto(code, patch): 입력 단계의 그 칸으로 이동.
   // animate: 영수증이 옮겨 간 뒤 결론이 한 번 나타나요.
-  let { answer, meta, interactive = false, animate = false, onpick = () => {}, ongoto = () => {} } = $props();
+  let {
+    answer, meta, animate = false, current = {}, askValues = $bindable(null), busy = false, recalcError = '', importConfirm = null,
+    source = '', example = '', onrecalc = () => {}, ongoto = () => {}, onconfirm = () => {}, oncancel = () => {},
+  } = $props();
 
   const MARK = { policy_amount: '①', public_caution: '②', unknown: '③' };
   const b = $derived(answer.breakdown ?? null);
@@ -21,28 +24,11 @@
   const split = $derived(ok && b && b.amount_krw + b.deductible_krw + b.cap_cut_krw === b.cost_krw);
   const share = $derived(split ? Math.round((b.amount_krw / b.cost_krw) * 100) : 0);
 
-  // 고르기형 되묻기: 결과 자리에서 버튼으로 받아요. 나머지(날짜·금액·이전 치료·질환·부위·증권)는 '입력하러 가기'.
-  const choices = $derived({
-    ASK_CAUSE: Object.entries(meta.cause),
-    ASK_VISIT_TYPE: [['outpatient', '통원'], ['inpatient', '입원']],
-    ASK_BILLING_CATEGORY: [['nonbenefit', '비급여'], ['benefit', '급여']],
-    ASK_SEVERITY: [['non_severe', '아니요 (비중증)'], ['severe', '예 (중증)']],
-    ASK_FACILITY_TYPE: Object.entries(meta.facility).map(([k, v]) => [k, shortName(v)]),
-    ASK_TREATMENT: Object.entries(meta.treatment).map(([k, v]) => [k, shortName(v)]),
-  });
-
-  // 증상 개선 확인(3대비급여 11회째부터): 계산에 넘길 칸이 약속에 없어서 금액은 그대로 두고 안내만 바꿔요(10/28 결정).
-  let improvement = $state(null);
   let opened = $state({}); // 펼친 원문(근거 id → true)
   $effect(() => {
     void answer; // 새 답변이 오면 지난 선택을 지워요
-    improvement = null;
     opened = {};
   });
-  const IMPROVEMENT_TEXT = {
-    yes: '확인받았다면 약관상 위 금액으로 이어서 보상받을 수 있어요. 청구할 때 병원 기록(진료기록·소견서)으로 개선이 확인되게 해 두세요.',
-    no: '약관은 10회를 넘긴 뒤에는 증상이 나아진 것이 확인된 경우에만 10회 단위로 이어서 보상해요. 병원에 증상 개선 여부를 확인해 달라고 해 보세요. 확인되지 않으면 위 금액을 받지 못할 수 있어요.',
-  };
 
   const reduced = () => window.matchMedia('(prefers-reduced-motion: reduce)').matches;
   let root = $state(null);
@@ -84,7 +70,7 @@
   }
 </script>
 
-<div class="result" class:in={animate} bind:this={root}>
+<div class="result" class:in={animate} bind:this={root} aria-busy={busy}>
   <section class="verdict {tone}" tabindex="-1" aria-label="예상 보험금" bind:this={verdictEl}>
     <div class="v-top">
       <p class="v-label">약관상 예상 보험금</p>
@@ -110,35 +96,11 @@
 
   {#if answer.notice}<p class="note">{answer.notice}</p>{/if}
 
+  {#if source}<p class="note source">{source}</p>{/if}
+
   {#if answer.asks?.length}
-    <section class="asks" aria-labelledby="h-asks">
-      <h2 id="h-asks">{ok ? '알려 주시면 더 정확해져요' : '이것만 알려 주세요'}</h2>
-      {#each answer.asks as a (a.code)}
-        <div class="ask" data-ask-code={a.code}>
-          {#if fieldStep(a.code) !== null}
-            <button type="button" class="ask-question" onclick={() => ongoto(a.code)}>{a.text}</button>
-          {:else}<p>{a.text}</p>{/if}
-          {#if a.code === 'ASK_IMPROVEMENT'}
-            <div class="pills">
-              <button type="button" class="pill" aria-pressed={improvement === 'yes'} onclick={() => (improvement = 'yes')}>예, 확인받았어요</button>
-              <button type="button" class="pill" aria-pressed={improvement === 'no'} onclick={() => (improvement = 'no')}>아니요 / 모르겠어요</button>
-            </div>
-            {#if improvement}<p class="ask-result">{IMPROVEMENT_TEXT[improvement]}</p>{/if}
-          {:else if interactive && choices[a.code]}
-            <div class="pills">
-              {#each choices[a.code] as [value, label] (value)}
-                <button type="button" class="pill" onclick={() => onpick(a.code, value)}>{label}</button>
-              {/each}
-            </div>
-          {/if}
-          {#if fieldStep(a.code) !== null}
-            <button type="button" class="go" onclick={() => ongoto(a.code)}>입력하러 가기 <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg></button>
-          {/if}
-        </div>
-      {/each}
-      {#if interactive}<p class="r-foot">고르면 바로 다시 계산해요. 직접 적는 칸은 입력 화면에 '답변에 필요해요'로 표시했어요.</p>{/if}
-      {#if !interactive}<p class="r-foot">질문을 누르면 예시의 입력값을 가져와 직접 보완할 수 있어요.</p>{/if}
-    </section>
+    <AskCards asks={answer.asks} {meta} {ok} {current} bind:values={askValues} {busy} error={recalcError} confirm={importConfirm} {example}
+      onsubmit={onrecalc} {ongoto} {onconfirm} {oncancel} />
   {:else if answer.ask_back_text}
     <p class="note">더 알려 주세요: {answer.ask_back_text}</p>
   {/if}
@@ -236,16 +198,7 @@
   .legend span { display: inline-flex; gap: 8px; align-items: center; opacity: 0.92; }
   .sw { width: 10px; height: 10px; border-radius: 3px; display: inline-block; }
 
-  .asks { background: var(--caution-soft); border-radius: var(--r-panel); padding: 22px 24px; display: grid; gap: 14px; }
-  .asks h2 { font-size: 20px; font-weight: 800; letter-spacing: -0.03em; color: var(--caution-deep); }
-  .ask { display: grid; gap: 10px; padding-top: 14px; border-top: 1px solid #f0d9b1; }
-  .ask-question { border: 0; padding: 4px 0; background: none; text-align: left; font: inherit; cursor: pointer; text-decoration: underline; text-underline-offset: 4px; text-decoration-color: var(--caution-deep); }
-  .ask-question:hover { color: var(--caution-deep); }
-  .ask > p, .ask-question { font-weight: 650; color: var(--ink); }
-  .ask .pill { background: var(--surface); }
-  .ask-result { font-size: 16px; }
-  .go { justify-self: start; border: 0; background: var(--surface); border-radius: 999px; padding: 9px 16px; font-weight: 800; color: var(--caution-deep); cursor: pointer; display: inline-flex; gap: 6px; align-items: center; transition: transform 120ms; }
-  .go:hover { transform: translateX(2px); }
+  .source { font-size: 15px; }
 
   .evidence { background: var(--surface); border-radius: var(--r-panel); overflow: hidden; }
   .e-head { padding: 22px 28px 0; }
@@ -307,7 +260,7 @@
   /* 1200 이하: 결론 → 계산 내역(영수증) → 되묻기 → 근거 순서. 화면(App)이 이 순서를 grid order로 맞춰요. */
   @media (max-width: 1199px) {
     .result { display: contents; }
-    .verdict { order: 0; } .note, .asks { order: 2; } .evidence { order: 3; } .searched, .r-foot { order: 4; }
+    .verdict { order: 0; } .note { order: 2; } .evidence { order: 3; } .searched, .r-foot { order: 4; }
   }
   @media (max-width: 640px) {
     .verdict { padding: 24px 22px; border-radius: 20px; }

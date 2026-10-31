@@ -1,9 +1,11 @@
 <script>
-  // 실손Check 화면, 시안 B-5 Refined를 옮긴 개인 실험판(experiment/taste-ui 전용, main에 합치지 않음).
+  // 실손Check 화면(시안 B-5 Refined).
   // 왼쪽 세로 단계 | 가운데 지금 할 입력(한 번에 한 단계) | 오른쪽 진료비 영수증.
   // 계산하면 영수증이 가운데로 옮겨 가 계산 내역이 되고, 오른쪽 넓은 자리에 결론과 근거가 열려요.
+  // 되묻기는 결과 자리에서 바로 답해 다시 계산하거나(askPatch.js inline), 입력 단계의 그 칸으로 가서 고쳐요(goto).
   import { onMount, tick } from 'svelte';
   import { fieldStep } from './lib/fieldFocus.js';
+  import { applyPatch } from './lib/askPatch.js';
   import { api, won } from './lib/api.js';
   import CertificateForm from './lib/CertificateForm.svelte';
   import VisitForm from './lib/VisitForm.svelte';
@@ -29,8 +31,16 @@
   let certForm = $state(null);
   let answerView = $state(null);
   let draft = $state(null);
+  // 예시를 직접 입력으로 옮겼을 때: 예시 원본과, 옮긴 직후 양식 값(양식이 다루지 않는 칸을 지키려고 비교해요)
   let sourceInput = $state(null);
   let sourceForm = $state(null);
+  let importedFrom = $state('');
+  // 예시 질문을 결과 자리에서 고쳐 다시 계산한 사본. 사용자의 직접 입력 칸은 건드리지 않아요.
+  let exampleWorking = $state(null);
+  let lastInput = $state(null); // 지금 답변을 만든 입력(결과 카드가 처음 보여 줄 값)
+  let askValues = $state(null); // 결과 카드에 적은 값. 입력 단계를 다녀와도 남아요
+  let recalcError = $state('');
+  let importConfirm = $state(null); // 예시를 입력 칸에 옮기기 전 덮어쓰기 확인({code, patch})
 
   let step = $state(0); // 0 보험증권 · 1 진료 정보 · 2 질문
   let view = $state('form'); // form | result
@@ -56,11 +66,21 @@
   const needs = $derived(mode === 'direct' ? (answer?.asks ?? []).map((a) => a.code) : []);
   const pickedVersion = $derived(versions.find((v) => pick?.status === 'ok' && v.doc_id === pick.doc_id));
 
-  // 영수증에 적을 값: 직접 입력은 지금 칸의 값, 예시 질문은 그 예시의 입력
+  const exampleInput = $derived(exampleWorking ?? example?.input ?? null);
+  // 결과 위에 붙이는 출처 안내: 예시(합성 입력)와 사용자가 적은 값을 섞어 보이지 않게 해요.
+  const source = $derived(
+    mode === 'example' && example
+      ? `예시 ${example.item_id}의 합성 입력으로 계산했어요${exampleWorking ? '(결과 화면에서 고친 값 반영)' : ''}. 직접 입력 칸은 그대로예요.`
+      : importedFrom
+        ? `예시 ${importedFrom}의 입력을 가져와 고친 값으로 계산했어요.`
+        : '',
+  );
+
+  // 영수증에 적을 값: 직접 입력은 지금 칸의 값, 예시 질문은 그 예시의 입력(결과에서 고쳤으면 그 사본)
   const receiptVisit = $derived(
     mode === 'example'
       ? (() => {
-          const v = example?.input?.visit ?? {};
+          const v = exampleInput?.visit ?? {};
           return { visitDate: v.visit_date, treatment: v.treatment, parts: v.body_parts ?? [], cost: v.cost_krw, question: example?.question ?? '' };
         })()
       : draft,
@@ -194,24 +214,29 @@
     else goStep(n);
   }
 
-  // 고르기형 되묻기에 답함: 칸을 채우고 바로 다시 계산
-  function onPick(code, value) {
-    visitForm?.setField(code, value);
-    submit();
-  }
-
-  // 쓰기형 되묻기: 입력 화면으로 돌아가 그 칸으로 데려가기
-  async function onGoto(code) {
+  // 입력 단계로 가는 되묻기(askPatch.js goto): 결과 카드에 적어 둔 값(patch)을 칸에 남기고 그 칸으로 데려가요.
+  // 예시 질문이면 예시 입력을 칸에 옮겨야 해서, 사용자가 손댄 칸이 있으면 먼저 확인을 받아요(confirmed).
+  async function onGoto(code, patch = {}, confirmed = false) {
     const n = fieldStep(code);
     if (n === null) return;
+    recalcError = '';
     if (mode === 'example') {
-      // Keep the full example record, including fields this form does not edit.
-      sourceInput = JSON.parse(JSON.stringify(example.input));
+      if (!confirmed && (visitForm.isDirty() || certForm.isDirty())) {
+        importConfirm = { code, patch };
+        return;
+      }
+      importConfirm = null;
+      // 양식이 다루지 않는 칸까지 예시 기록 전체를 지켜요.
+      sourceInput = applyPatch(exampleInput, patch);
+      importedFrom = example.item_id;
       visitForm.loadInput(sourceInput);
-      await certForm.loadCertificate(sourceInput.certificate);
+      await certForm.loadCertificate(sourceInput.certificate, example.item_id);
       mode = 'direct';
+      exampleWorking = null;
       await tick();
       sourceForm = visitForm.build();
+    } else if (Object.keys(patch).length) {
+      visitForm.applyPatch(patch);
     }
     await setView('form', false);
     await goStep(n, false);
@@ -223,59 +248,105 @@
     window.scrollTo({ top: 0, behavior: 'auto' });
   }
 
-  async function submit() {
-    answerError = '';
-    serverError = '';
-    let input;
-    if (mode === 'example') {
-      input = example?.input;
-    } else {
-      const v = visitForm?.build();
-      if (!v || v.error) {
-        answerError = v?.error ?? '입력을 읽지 못했어요.';
-        if (v?.field) onGoto(v.field);
-        return;
-      }
-      input = {
-        question: v.question,
-        certificate: certInfo?.certificate ?? null,
-        visit: v.visit,
-        history: v.history,
-        pii_masked: false,
-        filled_from_text: v.filled,
-      };
-      if (sourceInput && sourceForm) {
-        const changed = (before, after) => JSON.stringify(before) !== JSON.stringify(after);
-        input.visit = { ...sourceInput.visit, ...Object.fromEntries(Object.entries(v.visit).filter(([key, value]) => changed(sourceForm.visit[key], value))) };
-        input.history = changed(sourceForm.history, v.history) ? v.history : sourceInput.history;
-        input.filled_from_text = [...new Set([...(sourceInput.filled_from_text ?? []), ...v.filled])];
-      }
+  // 지금 칸(또는 예시)으로 API에 보낼 입력. 질문이 비었으면 {error, field}.
+  function buildInput() {
+    if (mode === 'example') return { input: exampleInput };
+    const v = visitForm?.build();
+    if (!v || v.error) return { error: v?.error ?? '입력을 읽지 못했어요.', field: v?.field };
+    const input = {
+      question: v.question,
+      certificate: certInfo?.certificate ?? null,
+      visit: v.visit,
+      history: v.history,
+      pii_masked: false,
+      filled_from_text: v.filled,
+    };
+    if (sourceInput && sourceForm) {
+      const changed = (before, after) => JSON.stringify(before) !== JSON.stringify(after);
+      input.visit = { ...sourceInput.visit, ...Object.fromEntries(Object.entries(v.visit).filter(([key, value]) => changed(sourceForm.visit[key], value))) };
+      input.history = changed(sourceForm.history, v.history) ? v.history : sourceInput.history;
+      input.filled_from_text = [...new Set([...(sourceInput.filled_from_text ?? []), ...v.filled])];
     }
+    return { input };
+  }
+
+  // 계산 요청. 실패하면 이유를 돌려주고 지난 답변은 그대로 둬요.
+  async function run(input) {
     busy = true;
     live = '계산하고 있어요.';
     try {
       // Examples may retain items=null; there are no additional items to auto-fill.
-      answer = await api.answer(input, useLlm, mode === 'direct' && input.visit.items != null);
+      const res = await api.answer(input, useLlm, mode === 'direct' && input.visit.items != null);
+      askValues = null; // 새 답변의 되묻기는 새 입력에서 다시 시작해요
+      lastInput = input;
+      answer = res;
       live = answer.amount_krw != null ? `약관상 예상 보험금 ${won(answer.amount_krw)}` : answer.status_text;
+      return '';
     } catch (e) {
-      serverError = e.message;
       live = '계산하지 못했어요.';
+      return e.message;
     } finally {
       busy = false;
     }
-    if (!serverError && answer) {
-      if (view === 'result') {
-        flipped = false; // 결과에서 다시 계산: 자리는 그대로, 내용만 바뀌어요
-        window.scrollTo({ top: 0, behavior: 'auto' });
-      } else showResult(true);
+  }
+
+  // 입력 화면의 '예상 보험금 계산하기'
+  async function submit() {
+    answerError = '';
+    serverError = '';
+    recalcError = '';
+    const b = buildInput();
+    if (b.error) {
+      answerError = b.error;
+      if (b.field) onGoto(b.field);
+      return;
     }
+    serverError = await run(b.input);
+    if (serverError) return;
+    if (view === 'result') {
+      flipped = false; // 결과에서 다시 계산: 자리는 그대로, 내용만 바뀌어요
+      window.scrollTo({ top: 0, behavior: 'auto' });
+    } else showResult(true);
+  }
+
+  // 결과 카드의 '다시 계산하기': 결과 자리를 떠나지 않아요. 직접 입력이면 칸에도 같은 값을 채워 둬요.
+  async function recalc(patch) {
+    recalcError = '';
+    importConfirm = null;
+    let input;
+    if (mode === 'example') {
+      input = applyPatch(exampleInput, patch);
+    } else {
+      visitForm.applyPatch(patch);
+      await tick();
+      const b = buildInput();
+      if (b.error) {
+        recalcError = b.error;
+        return;
+      }
+      input = b.input;
+    }
+    recalcError = await run(input);
+    if (recalcError) return;
+    if (mode === 'example') exampleWorking = input;
+    flipped = false;
+    window.scrollTo({ top: 0, behavior: 'auto' });
+  }
+
+  function resetExample() {
+    exampleWorking = null;
+    answer = null;
+    askValues = null;
+    importConfirm = null;
+    recalcError = '';
   }
 
   function switchMode(next) {
     sourceInput = null;
     sourceForm = null;
+    importedFrom = '';
+    resetExample();
     mode = next;
-    answer = null;
     answerError = '';
     serverError = '';
     view = 'form';
@@ -339,7 +410,7 @@
                 <div class="fields">
                   <label class="field">
                     <span>예시 질문 (팀 정답 30문항)</span>
-                    <select bind:value={exampleId} onchange={() => (answer = null)}>
+                    <select bind:value={exampleId} onchange={resetExample}>
                       {#each examples as ex (ex.item_id)}<option value={ex.item_id}>{ex.item_id} · {ex.question}</option>{/each}
                     </select>
                   </label>
@@ -420,7 +491,23 @@
 
           {#if view === 'result' && answer}
             {#key answer}
-              <AnswerView bind:this={answerView} {answer} {meta} interactive={mode === 'direct'} animate={flipped} onpick={onPick} ongoto={onGoto} />
+              <AnswerView
+                bind:this={answerView}
+                {answer}
+                {meta}
+                animate={flipped}
+                current={lastInput?.visit ?? {}}
+                bind:askValues
+                {busy}
+                {recalcError}
+                {importConfirm}
+                {source}
+                example={mode === 'example' ? (example?.item_id ?? '') : ''}
+                onrecalc={recalc}
+                ongoto={onGoto}
+                onconfirm={() => onGoto(importConfirm.code, importConfirm.patch, true)}
+                oncancel={() => (importConfirm = null)}
+              />
             {/key}
           {/if}
         </section>

@@ -22,36 +22,53 @@
   let formError = $state('');
   let root = $state(null);
   let moreOpen = $state(false);
+  // 증권 값이 어디서 왔는지: upload(올린 PDF) | example(예시 질문의 합성 증권). 예시를 올린 증권처럼 보이지 않게 해요.
+  let certOrigin = $state(null);
+  let exampleLabel = $state('');
+  let undo = $state(null); // '증권 없이 직접 입력하기'로 지운 값(되돌리기)
 
   const IN_MORE = ['ASK_CONTRACT_DATE', 'ASK_REJOIN_DATE', 'ASK_COVERAGES', 'ASK_SUM_INSURED'];
   const need = (code) => needs.includes(code);
+  // 담보: null = 모름, [] = 담보 없음(schemas.py Certificate.coverages)
+  const readCoverages = $derived(readCert?.coverages ?? []);
+  const covSummary = $derived(readCert?.coverages == null ? '담보는 알 수 없어요' : readCert.coverages.length ? `담보 ${readCert.coverages.length}개` : '담보가 없어요');
 
-  export async function loadCertificate(certificate) {
+  const snap = () => JSON.stringify([productChoice, productDirect, contractDate, insurer, cap, covTouched ? coverages : null, readCert, certOrigin]);
+  let baseline = snap();
+  export function isDirty() {
+    return snap() !== baseline;
+  }
+
+  // 예시 질문의 증권을 옮겨 온다. 증권이 없는 예시(null)면 비워 두고 상품을 대신 고르지 않아요.
+  export async function loadCertificate(certificate, label = '') {
     readCert = certificate;
     readNote = null;
+    certOrigin = certificate ? 'example' : null;
+    exampleLabel = label;
+    undo = null;
     productChoice = certificate?.product_name ?? '';
+    productDirect = '';
     contractDate = certificate?.contract_date ?? '';
     insurer = certificate?.insurer ?? 'KB손해보험';
+    coverages = [];
     covTouched = false;
+    baseline = snap();
     info = await api.formCertificate({ read: certificate, product_name: productChoice || null, contract_date: contractDate || null, insurer });
   }
 
   // 쓰기형 되묻기: 접힌 '증권 내용 직접 수정'을 열고 해당 칸으로 이동해요.
+  // 읽은 증권이 있으면 고칠 칸이 없으니 증권 요약으로 데려가요. 버튼에 커서를 두면 Enter 한 번에 증권이 지워질 수 있어서예요.
   export async function focusField(code) {
-    // No rejoin-date input exists: return to the certificate instead of changing contract date.
     const target = code === 'ASK_REJOIN_DATE' || (readCert && ['ASK_COVERAGES', 'ASK_SUM_INSURED'].includes(code)) ? 'ASK_CERTIFICATE' : code;
     if (IN_MORE.includes(target)) moreOpen = true;
     await tick();
-    return focusInput(root, target === 'ASK_VERSION_LABEL' && readCert?.product_name ? 'ASK_CERTIFICATE' : target);
+    const final = target === 'ASK_VERSION_LABEL' && readCert?.product_name ? 'ASK_CERTIFICATE' : target;
+    return focusInput(root, final, final === 'ASK_CERTIFICATE' && readCert ? '.read' : undefined);
   }
 
   const productNames = $derived([...new Set(versions.map((v) => v.product_name))]);
   const productName = $derived(readCert?.product_name || (productChoice === DIRECT ? productDirect.trim() : productChoice));
   const shownCoverages = $derived(covTouched ? coverages : (info?.default_coverages ?? []));
-
-  $effect(() => {
-    if (!productChoice && productNames.length) productChoice = productNames[0];
-  });
 
   // 입력이 바뀌면 잠시 뒤 서버에 증권을 만들어 달라고 해요(판 고르기 결과도 함께 와요).
   $effect(() => {
@@ -103,9 +120,12 @@
       const res = await api.readCertificate(file);
       readCert = res.certificate;
       readNote = res;
+      certOrigin = 'upload';
+      undo = null;
     } catch (e) {
       readCert = null;
       readNote = null;
+      certOrigin = null;
       // 서버가 이유를 말해 주면 그대로, 상태 코드뿐이면 다음에 할 일을 붙여요.
       readError = /^서버 오류\(\d+\)$/.test(e.message) ? `증권을 읽지 못했어요(${e.message}). 아래에서 상품명을 골라 직접 입력해 주세요.` : e.message;
     } finally {
@@ -114,8 +134,15 @@
   }
 
   function clearUpload() {
+    undo = { readCert, readNote, certOrigin, exampleLabel };
     readCert = null;
     readNote = null;
+    certOrigin = null;
+  }
+
+  function restore() {
+    ({ readCert, readNote, certOrigin, exampleLabel } = undo);
+    undo = null;
   }
 
   function onProductChange() {
@@ -134,13 +161,17 @@
 <div class="block" bind:this={root}>
   <div class="upload" data-ask="ASK_CERTIFICATE" class:need={(need('ASK_CERTIFICATE') || need('ASK_VERSION_LABEL')) && !readCert}>
     {#if readCert}
-      <div class="read">
+      <div class="read" tabindex="-1" aria-labelledby="read-title">
         <div class="read-head">
-          <p><strong>증권에서 담보 {readCert.coverages.length}개를 읽었어요.</strong> 올린 파일은 저장하지 않아요.</p>
-          <button type="button" class="link" onclick={clearUpload}>증권 없이 직접 입력하기</button>
+          {#if certOrigin === 'example'}
+            <p id="read-title"><strong>예시 {exampleLabel}의 증권 값이에요(합성 입력) · {covSummary}.</strong> 실제로 올린 증권이 아니에요.</p>
+          {:else}
+            <p id="read-title"><strong>증권에서 읽었어요 · {covSummary}.</strong> 올린 파일은 저장하지 않아요.</p>
+          {/if}
+          <button type="button" class="link" onclick={clearUpload}>{certOrigin === 'example' ? '예시 증권 빼고 직접 입력하기' : '증권 없이 직접 입력하기'}</button>
         </div>
         <ul class="covlist">
-          {#each readCert.coverages as c (c.code)}
+          {#each readCoverages as c (c.code)}
             <li>
               <span>{shortName(meta.coverage[c.code] ?? c.code)}</span>
               {#if c.outpatient_cap_krw}<span class="num">{won(c.outpatient_cap_krw)} / {c.outpatient_cap_basis === 'per_day' ? '1일' : '1회'}</span>{/if}
@@ -170,16 +201,20 @@
         <span class="drop-btn" aria-hidden="true">{reading ? '읽는 중' : '파일 고르기'}</span>
       </label>
       {#if readError}<p class="note error" role="alert">{readError}</p>{/if}
+      {#if undo}
+        <p class="note" role="status">증권 값을 뺐어요. <button type="button" class="link" onclick={restore}>되돌리기</button></p>
+      {/if}
     {/if}
   </div>
 
   {#if readCert?.product_name}
-    <dl class="kv"><dt>상품명 (증권에서 읽음)</dt><dd>{readCert.product_name}</dd></dl>
+    <dl class="kv"><dt>상품명 ({certOrigin === 'example' ? '예시 증권' : '증권에서 읽음'})</dt><dd>{readCert.product_name}</dd></dl>
   {:else}
     <div class="or">또는 상품명 고르기</div>
     <label class="field" data-ask="ASK_VERSION_LABEL" class:need={need('ASK_VERSION_LABEL') || need('ASK_CERTIFICATE')}>
       <span>상품명<em class="req">필수</em></span>
       <select bind:value={productChoice} onchange={onProductChange} aria-describedby="product-hint">
+        <option value="" disabled>상품을 골라 주세요</option>
         {#each productNames as name (name)}
           <option value={name}>{name}</option>
         {/each}
@@ -203,7 +238,7 @@
         <label class="field" data-ask="ASK_CONTRACT_DATE" class:need={(need('ASK_CONTRACT_DATE') || need('ASK_REJOIN_DATE')) && !contractDate}><span>가입일(계약일)</span><input type="date" bind:value={contractDate} min="2000-01-01" max="2030-12-31" /></label>
       </div>
       {#if readCert}
-        <p class="hint">담보·가입금액·통원 한도는 올린 증권에서 읽은 값을 써요.</p>
+        <p class="hint">담보·가입금액·통원 한도는 {certOrigin === 'example' ? '예시 증권의' : '올린 증권에서 읽은'} 값을 써요.</p>
       {:else}
         <fieldset class="covs" data-ask="ASK_COVERAGES" class:need={need('ASK_COVERAGES')}>
           <legend>가입한 담보 · 기본값은 이 상품의 담보 전체</legend>
@@ -247,6 +282,7 @@
   .or::before, .or::after { content: ''; flex: 1; height: 1px; background: var(--line); }
 
   .read { background: var(--soft); border-radius: 16px; padding: 18px 20px; display: grid; gap: 10px; font-size: 16px; }
+  .read:focus { outline: 3px solid color-mix(in srgb, var(--brand) 45%, transparent); outline-offset: 3px; }
   .read-head { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; flex-wrap: wrap; }
   .covlist { list-style: none; padding: 0; margin: 0; display: grid; gap: 4px; }
   .covlist li { display: flex; justify-content: space-between; gap: 12px; }

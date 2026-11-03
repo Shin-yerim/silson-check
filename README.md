@@ -1,3 +1,5 @@
+> **개인 사본 안내 (신예림):** 이 저장소는 팀 저장소 [JJW000719/LG-CNS-KG-Project-2](https://github.com/JJW000719/LG-CNS-KG-Project-2) main의 개인 사본이에요(커밋 이력 그대로). 저는 **데이터**(약관 추출·조각, 문서·판 목록, 별칭 사전, 증권 읽기, 판 고르기, 새 판 등록)를 맡았어요. 내 작업 요약·타임라인·구조 그림은 [docs/portfolio/](docs/portfolio/README.md)에 있어요.
+
 # LG-CNS-KG-Project-2
 실손 Check 프로젝트입니다!
 
